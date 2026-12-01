@@ -23,3 +23,12 @@ ENVIRONMENT = "production"
 PLATFORM_NAME = "SunMedX Connect"
 FIREBASE_PROJECT_ID = "gen-lang-client-0652346751"
 FIREBASE_DATABASE_ID = "ai-studio-fe6c5004-dba1-488d-95d0-c81e96ef25e1"
+# ...
+[vars]
+ENVIRONMENT = "production"
+FIREBASE_DATABASE_ID = "ai-studio-fe6c5004-dba1-488d-95d0-c81e96ef25e1"
+FIREBASE_PROJECT_ID = "gen-lang-client-0652346751"
+PLATFORM_NAME = "SunMedX Connect"
+TWILIO_PHONE_NUMBER = "+17622487178"
+# ...
+
