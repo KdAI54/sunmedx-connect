@@ -70,23 +70,23 @@ export const InfrastructureView: React.FC<InfrastructureViewProps> = ({
             <div className="w-9 h-9 rounded-lg bg-blue-50 text-[#0263E0] flex items-center justify-center shrink-0">
               <Cloud className="w-4 h-4" />
             </div>
-            <h2 className="text-base font-semibold">Cloudflare Pages + Functions</h2>
+            <h2 className="text-base font-semibold">Cloudflare Worker + Assets</h2>
           </div>
           <p className="text-xs text-slate-500 mt-2">
-            Single unified deployment for SPA (dist/) and /api/* Worker
+            Single unified deployment for SPA (./dist) and /api/* Worker
           </p>
           <dl className="mt-4 space-y-2 text-xs">
             <div className="flex justify-between gap-2 py-1.5 border-b border-slate-100">
-              <dt className="text-slate-500">Function Handler</dt>
-              <dd className="font-mono text-slate-900">functions/api/[[path]].js</dd>
+              <dt className="text-slate-500">Worker Entry</dt>
+              <dd className="font-mono text-slate-900">worker.js</dd>
             </div>
             <div className="flex justify-between gap-2 py-1.5 border-b border-slate-100">
               <dt className="text-slate-500">KV Namespaces</dt>
               <dd className="font-mono text-slate-900">TENANTS · RATE_LIMITS</dd>
             </div>
             <div className="flex justify-between gap-2 py-1.5">
-              <dt className="text-slate-500">Route Filter</dt>
-              <dd className="font-mono text-slate-900">_routes.json (/api/*)</dd>
+              <dt className="text-slate-500">Deploy Command</dt>
+              <dd className="font-mono text-slate-900">npx wrangler deploy</dd>
             </div>
           </dl>
         </div>

@@ -1,20 +1,18 @@
 # SunMedX Connect
 
-Unified multi-channel messaging gateway (WhatsApp, SMS, Email) and tenant administration console built for **Firebase**, **GitHub Actions**, and **Cloudflare Pages + Pages Functions**.
+Unified multi-channel messaging gateway (WhatsApp, SMS, Email) and tenant administration console built for **Firebase**, **GitHub Actions**, and a **single Cloudflare Worker + Static Assets** deployment.
 
 ## Architecture
 
 - **Dashboard & Admin Console**: React + TypeScript + Tailwind CSS SPA (`src/`) backed by Firebase Authentication (Google Sign-In) and Cloud Firestore (`tenants`, `templates`, `connect_logs`, `users`, `admins`).
 - **Gateway API (Local / Container Runtime)**: Express server (`server.ts`) serving the SPA and `/api/*` endpoints on port `3000`.
-- **Gateway API (Edge Deployment)**: Single Cloudflare Pages Function (`functions/api/[[path]].js`) deployed alongside the built `dist/` bundle via `wrangler.toml` and `_routes.json`.
-- **CI/CD**: `.github/workflows/deploy.yml` builds `dist/` and deploys Pages + Functions on push to `main`.
+- **Gateway API & SPA (Cloudflare Edge Deployment)**: Single Cloudflare Worker (`worker.js`) configured in `wrangler.toml` with `[assets]` (`directory = "./dist"`, `run_worker_first = ["/api/*"]`, `not_found_handling = "single-page-application"`) so `npx wrangler deploy` deploys both the UI and `/api/*` routes together.
+- **CI/CD**: `.github/workflows/deploy.yml` builds `dist/` and runs `wrangler deploy` on push to `main`.
 
 ## Infrastructure Setup
 
-### 1. Cloudflare KV & Pages Secrets
-Create two KV namespaces in Cloudflare (`TENANTS` and `RATE_LIMITS`) and paste their IDs into `wrangler.toml`.
-
-Add encrypted secrets in **Cloudflare Pages → Settings → Environment Variables**:
+### 1. Cloudflare Worker Secrets & KV Bindings
+In **Cloudflare Dashboard → Workers & Pages → sunmedx-connect → Settings → Variables and Secrets**, add encrypted secrets:
 - `TWILIO_ACCOUNT_SID`
 - `TWILIO_AUTH_TOKEN`
 - `TWILIO_WHATSAPP_NUMBER` (e.g. `whatsapp:+14155238886`)
@@ -23,19 +21,12 @@ Add encrypted secrets in **Cloudflare Pages → Settings → Environment Variabl
 - `FIREBASE_WEB_API_KEY`
 - `MASTER_ADMIN_KEY`
 
-Bind `TENANTS` and `RATE_LIMITS` under **Settings → Functions → KV Namespace Bindings**.
+Optionally create two KV namespaces (`TENANTS` and `RATE_LIMITS`) and either bind them in Cloudflare Dashboard or uncomment their IDs in `wrangler.toml`.
 
-### 2. GitHub Actions Secrets
-Add these repository secrets in GitHub for `.github/workflows/deploy.yml`:
-- `CF_API_TOKEN` (Cloudflare API token with Cloudflare Pages Edit permission)
+### 2. Cloudflare Workers Git Build Settings
+- **Build command**: `bun run build` (or `npm run build`)
+- **Deploy command**: `npx wrangler deploy`
+
+### 3. GitHub Actions Secrets
+- `CF_API_TOKEN`
 - `CF_ACCOUNT_ID`
-
-### 3. API Quick Reference
-- `GET /api/health` (public)
-- `POST /api/send` / `/api/send/whatsapp` / `/api/send/sms` / `/api/send/email`
-- `POST /api/send/bulk`
-- `GET /api/status/:messageId`
-- `GET /api/usage`
-- `GET / POST /api/templates`
-- `POST /api/tenant/register` (admin)
-- `POST /api/tenant/rotate-key` (admin)

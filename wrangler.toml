@@ -1,14 +1,22 @@
 name = "sunmedx-connect"
-pages_build_output_dir = "dist"
+main = "worker.js"
 compatibility_date = "2024-11-01"
 
-[[kv_namespaces]]
-binding = "TENANTS"
-id = "REPLACE_WITH_YOUR_TENANTS_KV_ID"
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
 
-[[kv_namespaces]]
-binding = "RATE_LIMITS"
-id = "REPLACE_WITH_YOUR_RATE_LIMITS_KV_ID"
+# Optional KV Namespaces: create in Cloudflare Dashboard and uncomment with your real IDs,
+# or bind TENANTS and RATE_LIMITS directly under Worker -> Settings -> Bindings.
+# [[kv_namespaces]]
+# binding = "TENANTS"
+# id = "YOUR_TENANTS_KV_ID"
+#
+# [[kv_namespaces]]
+# binding = "RATE_LIMITS"
+# id = "YOUR_RATE_LIMITS_KV_ID"
 
 [vars]
 ENVIRONMENT = "production"
