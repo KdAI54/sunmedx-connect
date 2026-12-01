@@ -236,7 +236,15 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to sign in with Google.');
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = window.location.hostname;
+        setAuthError(
+          `Domain "${host}" is not yet authorized in Firebase Authentication. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Unable to sign in with Google.');
+      }
     } finally {
       setSigningIn(false);
     }

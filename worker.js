@@ -1,5 +1,6 @@
 // SunMedX Connect — Single Cloudflare Worker + Static Assets (dist/)
 // Handles all /api/* routes and delegates SPA/static requests to env.ASSETS
+import firebaseConfig from './firebase-applet-config.json';
 
 const PLAN_LIMITS = {
   starter: { whatsapp: 500, sms: 200, email: 1000 },
@@ -64,8 +65,8 @@ export default {
             email: { provider: 'brevo', configured: Boolean(env.BREVO_API_KEY) },
           },
           infrastructure: {
-            firebaseProjectId: env.FIREBASE_PROJECT_ID || '',
-            firestoreDatabaseId: env.FIREBASE_DATABASE_ID || '(default)',
+            firebaseProjectId: env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
+            firestoreDatabaseId: env.FIREBASE_DATABASE_ID || firebaseConfig.firestoreDatabaseId,
             cloudflareTarget: 'worker-with-assets',
           },
           environment: env.ENVIRONMENT || 'production',
@@ -108,8 +109,9 @@ export default {
         if (tenant.status !== 'active') {
           return json({ error: `Account ${tenant.status}` }, 403);
         }
-      } else if (env.FIREBASE_WEB_API_KEY) {
-        const fbUser = await verifyFirebaseToken(env.FIREBASE_WEB_API_KEY, apiKey);
+      } else {
+        const fbWebApiKey = env.FIREBASE_WEB_API_KEY || firebaseConfig.apiKey;
+        const fbUser = await verifyFirebaseToken(fbWebApiKey, apiKey);
         if (!fbUser) {
           return json({ error: 'Invalid or expired session token' }, 401);
         }
@@ -124,8 +126,6 @@ export default {
           limits: isAdmin ? PLAN_LIMITS.enterprise : PLAN_LIMITS.starter,
           settings: { addFooter: true },
         };
-      } else {
-        return json({ error: 'Invalid credentials' }, 401);
       }
 
       // ==========================================
@@ -576,8 +576,10 @@ async function checkMinuteRateLimit(env, tenantId, channel) {
 }
 
 async function logToFirebase(env, docId, data) {
-  if (!env.FIREBASE_WEB_API_KEY || !env.FIREBASE_PROJECT_ID) return;
-  const dbId = env.FIREBASE_DATABASE_ID || '(default)';
+  const apiKey = env.FIREBASE_WEB_API_KEY || firebaseConfig.apiKey;
+  const projectId = env.FIREBASE_PROJECT_ID || firebaseConfig.projectId;
+  if (!apiKey || !projectId) return;
+  const dbId = env.FIREBASE_DATABASE_ID || firebaseConfig.firestoreDatabaseId || '(default)';
   try {
     const fields = {};
     Object.entries(data).forEach(([k, v]) => {
@@ -592,7 +594,7 @@ async function logToFirebase(env, docId, data) {
       }
     });
     await fetch(
-      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(dbId)}/documents/connect_logs/${encodeURIComponent(docId)}?key=${encodeURIComponent(env.FIREBASE_WEB_API_KEY)}`,
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/connect_logs/${encodeURIComponent(docId)}?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },

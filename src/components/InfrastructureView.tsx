@@ -55,11 +55,24 @@ export const InfrastructureView: React.FC<InfrastructureViewProps> = ({
                 {FIREBASE_META.firestoreDatabaseId}
               </dd>
             </div>
-            <div className="flex justify-between gap-2 py-1.5">
+            <div className="flex justify-between gap-2 py-1.5 border-b border-slate-100">
               <dt className="text-slate-500">Security Rules</dt>
               <dd className="inline-flex items-center gap-1 text-[#059669] font-medium">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 Deployed
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2 py-1.5">
+              <dt className="text-slate-500">Auth Console</dt>
+              <dd>
+                <a
+                  href={`https://console.firebase.google.com/project/${FIREBASE_META.projectId}/authentication/settings`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-[#0263E0] hover:underline"
+                >
+                  Authorized Domains
+                </a>
               </dd>
             </div>
           </dl>
