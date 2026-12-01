@@ -1,0 +1,17 @@
+name = "sunmedx-connect"
+pages_build_output_dir = "dist"
+compatibility_date = "2024-11-01"
+
+[[kv_namespaces]]
+binding = "TENANTS"
+id = "REPLACE_WITH_YOUR_TENANTS_KV_ID"
+
+[[kv_namespaces]]
+binding = "RATE_LIMITS"
+id = "REPLACE_WITH_YOUR_RATE_LIMITS_KV_ID"
+
+[vars]
+ENVIRONMENT = "production"
+PLATFORM_NAME = "SunMedX Connect"
+FIREBASE_PROJECT_ID = "gen-lang-client-0652346751"
+FIREBASE_DATABASE_ID = "ai-studio-fe6c5004-dba1-488d-95d0-c81e96ef25e1"

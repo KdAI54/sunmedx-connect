@@ -1,0 +1,275 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'gml87518@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation helpers
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.role in ['tenant', 'admin']
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRole(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedAt'])
+        && isValidId(data.uid)
+        && data.uid == adminUid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.grantedAt is timestamp;
+    }
+
+    function isValidQuotaMap(m) {
+      return m is map
+        && m.keys().hasAll(['whatsapp', 'sms', 'email'])
+        && m.keys().hasOnly(['whatsapp', 'sms', 'email', 'month'])
+        && m.whatsapp is int && m.whatsapp >= 0 && m.whatsapp <= 10000000
+        && m.sms is int && m.sms >= 0 && m.sms <= 10000000
+        && m.email is int && m.email >= 0 && m.email <= 10000000
+        && (!('month' in m) || (m.month is string && m.month.size() <= 16));
+    }
+
+    function isValidTenant(data, tenantId) {
+      return data.keys().hasAll([
+          'id', 'name', 'email', 'plan', 'status', 'senderName', 'senderEmail',
+          'keyPreview', 'keyHash', 'ownerUid', 'addFooter', 'limits', 'usage',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'email', 'plan', 'status', 'domain', 'senderName', 'senderEmail',
+          'keyPreview', 'keyHash', 'ownerUid', 'addFooter', 'limits', 'usage',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == tenantId && data.id.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.plan in ['starter', 'growth', 'pro', 'enterprise']
+        && data.status in ['active', 'suspended']
+        && (!('domain' in data) || (data.domain is string && data.domain.size() <= 180))
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && data.senderEmail is string && data.senderEmail.size() >= 3 && data.senderEmail.size() <= 180
+        && data.keyPreview is string && data.keyPreview.size() >= 4 && data.keyPreview.size() <= 32
+        && data.keyHash is string && data.keyHash.size() == 64 && data.keyHash.matches('^[a-f0-9]{64}$')
+        && isValidId(data.ownerUid)
+        && data.addFooter is bool
+        && isValidQuotaMap(data.limits)
+        && isValidQuotaMap(data.usage)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTemplate(data, templateId) {
+      return data.keys().hasAll([
+          'id', 'tenantId', 'ownerUid', 'name', 'channel', 'body', 'variables', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'tenantId', 'ownerUid', 'name', 'channel', 'subject', 'body', 'variables', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == templateId && data.id.size() <= 64
+        && isValidId(data.tenantId) && data.tenantId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.channel in ['whatsapp', 'sms', 'email']
+        && (!('subject' in data) || (data.subject is string && data.subject.size() <= 200))
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+        && data.variables is list && data.variables.size() <= 20
+        && (data.variables.size() == 0 || (data.variables[0] is string && data.variables[0].size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConnectLog(data, messageId) {
+      return data.keys().hasAll([
+          'messageId', 'tenantId', 'tenantName', 'ownerUid', 'channel', 'to', 'status', 'provider', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'messageId', 'tenantId', 'tenantName', 'ownerUid', 'channel', 'to', 'subject',
+          'messagePreview', 'status', 'provider', 'providerMessageId', 'error', 'createdAt'
+        ])
+        && isValidId(data.messageId) && data.messageId == messageId && data.messageId.size() <= 80
+        && isValidId(data.tenantId) && data.tenantId.size() <= 64
+        && data.tenantName is string && data.tenantName.size() >= 1 && data.tenantName.size() <= 120
+        && isValidId(data.ownerUid)
+        && data.channel in ['whatsapp', 'sms', 'email']
+        && data.to is string && data.to.size() >= 3 && data.to.size() <= 180
+        && (!('subject' in data) || (data.subject is string && data.subject.size() <= 200))
+        && (!('messagePreview' in data) || (data.messagePreview is string && data.messagePreview.size() <= 300))
+        && data.status in ['queued', 'sent', 'delivered', 'failed']
+        && data.provider in ['twilio', 'brevo', 'gateway']
+        && (!('providerMessageId' in data) || (data.providerMessageId is string && data.providerMessageId.size() <= 160))
+        && (!('error' in data) || (data.error is string && data.error.size() <= 500))
+        && data.createdAt is timestamp;
+    }
+
+    // Connection probe doc
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // Users collection (PII isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().role == 'tenant');
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Admin grants collection
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid)
+        && isAdmin()
+        && isValidAdminRole(incoming(), adminUid)
+        && incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    // Tenants collection
+    match /tenants/{tenantId} {
+      allow get: if isValidId(tenantId) && (isAdmin() || (isVerified() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(tenantId)
+        && isAdmin()
+        && isValidTenant(incoming(), tenantId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(tenantId)
+        && isAdmin()
+        && isValidTenant(incoming(), tenantId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'email', 'plan', 'status', 'domain', 'senderName', 'senderEmail',
+          'keyPreview', 'keyHash', 'ownerUid', 'addFooter', 'limits', 'usage', 'updatedAt'
+        ]);
+      allow delete: if isValidId(tenantId) && isAdmin();
+    }
+
+    // Templates collection
+    match /templates/{templateId} {
+      allow get: if isValidId(templateId) && (isAdmin() || (isVerified() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(templateId)
+        && isVerified()
+        && isValidTemplate(incoming(), templateId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/tenants/$(incoming().tenantId))
+        && (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid
+            && get(/databases/$(database)/documents/tenants/$(incoming().tenantId)).data.ownerUid == request.auth.uid
+          )
+        );
+      allow update: if isValidId(templateId)
+        && isVerified()
+        && isValidTemplate(incoming(), templateId)
+        && incoming().id == existing().id
+        && incoming().tenantId == existing().tenantId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().ownerUid == request.auth.uid)
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'channel', 'subject', 'body', 'variables', 'updatedAt'])
+        );
+      allow delete: if isValidId(templateId) && isVerified() && (isAdmin() || existing().ownerUid == request.auth.uid);
+    }
+
+    // Connect Logs collection (PII isolated to owner or admin, terminal state locked)
+    match /connect_logs/{messageId} {
+      allow get: if isValidId(messageId) && (isAdmin() || (isVerified() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(messageId)
+        && isVerified()
+        && isValidConnectLog(incoming(), messageId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/tenants/$(incoming().tenantId))
+        && (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid
+            && get(/databases/$(database)/documents/tenants/$(incoming().tenantId)).data.ownerUid == request.auth.uid
+          )
+        );
+      allow update: if isValidId(messageId)
+        && isAdmin()
+        && isValidConnectLog(incoming(), messageId)
+        && incoming().messageId == existing().messageId
+        && incoming().tenantId == existing().tenantId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && existing().status != 'delivered'
+        && existing().status != 'failed'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'providerMessageId', 'error']);
+      allow delete: if isValidId(messageId) && isAdmin();
+    }
+  }
+}

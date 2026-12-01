@@ -1,0 +1,6 @@
+{
+  "name": "SunMedX Connect",
+  "description": "Multi-channel messaging gateway and tenant administration console for WhatsApp, SMS, and Email delivery across the SunMedX ecosystem.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
