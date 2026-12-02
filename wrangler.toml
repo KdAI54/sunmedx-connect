@@ -9,14 +9,17 @@ not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
 [vars]
+# ...
+[vars]
 BREVO_EMAIL_SENDER = "krishnadigitalai@gmail.com"
-BREVO_API_KEY = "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"
 ENVIRONMENT = "production"
 FIREBASE_DATABASE_ID = "ai-studio-fe6c5004-dba1-488d-95d0-c81e96ef25e1"
 FIREBASE_PROJECT_ID = "gen-lang-client-0652346751"
 PLATFORM_NAME = "SunMedX Connect"
 TWILIO_SMS_NUMBER = "+17622487178"
 TWILIO_WHATSAPP_NUMBER = "+14155238886"
+# ...
+
 # ...# ...
 [[kv_namespaces]]
 binding = "RATE_LIMITS"
