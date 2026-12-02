@@ -8,19 +8,9 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
-# Optional KV Namespaces: create in Cloudflare Dashboard and uncomment with your real IDs,
-# or bind TENANTS and RATE_LIMITS directly under Worker -> Settings -> Bindings.
-# [[kv_namespaces]]
-# binding = "TENANTS"
-# id = "YOUR_TENANTS_KV_ID"
-#
-# [[kv_namespaces]]
-# binding = "RATE_LIMITS"
-# id = "YOUR_RATE_LIMITS_KV_ID"
-
-# ...
 [vars]
 BREVO_EMAIL_SENDER = "krishnadigitalai@gmail.com"
+BREVO_API_KEY = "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"
 ENVIRONMENT = "production"
 FIREBASE_DATABASE_ID = "ai-studio-fe6c5004-dba1-488d-95d0-c81e96ef25e1"
 FIREBASE_PROJECT_ID = "gen-lang-client-0652346751"
