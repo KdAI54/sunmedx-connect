@@ -23,16 +23,19 @@ import type {
 interface OverviewViewProps {
   health: GatewayHealthResponse | null;
   healthLoading: boolean;
+  healthError?: string;
   onRefreshHealth: () => void;
   tenants: TenantRecord[];
   logs: ConnectLogRecord[];
   isAdmin: boolean;
+  userEmail?: string;
   onQuickSend: (payload: {
     channel: ChannelType;
     to: string;
     message: string;
     subject?: string;
     tenantId?: string;
+    senderEmailOverride?: string;
   }) => Promise<{ ok: boolean; data: Record<string, unknown> }>;
   onNavigate: (tab: string) => void;
   onBootstrapColab?: () => Promise<void>;
@@ -62,10 +65,12 @@ function formatTimestamp(ts: unknown): string {
 export const OverviewView: React.FC<OverviewViewProps> = ({
   health,
   healthLoading,
+  healthError,
   onRefreshHealth,
   tenants,
   logs,
   isAdmin,
+  userEmail,
   onQuickSend,
   onNavigate,
   onBootstrapColab,
@@ -73,10 +78,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [quickChannel, setQuickChannel] = useState<ChannelType>('whatsapp');
   const [quickTo, setQuickTo] = useState('');
   const [quickSubject, setQuickSubject] = useState('');
+  const [quickSenderEmail, setQuickSenderEmail] = useState('');
   const [quickMessage, setQuickMessage] = useState('');
   const [sending, setSending] = useState(false);
   const [quickResult, setQuickResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [bootstrapping, setBootstrapping] = useState(false);
+  const [bootstrapError, setBootstrapError] = useState('');
 
   const totalMessages = logs.length;
   const sentCount = logs.filter((l) => l.status === 'sent' || l.status === 'delivered').length;
@@ -99,11 +106,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         message: quickMessage.trim(),
         subject: quickChannel === 'email' ? quickSubject.trim() || 'Notification from SunMedX Connect' : undefined,
         tenantId: tenants[0]?.id,
+        senderEmailOverride: quickChannel === 'email' && quickSenderEmail.trim() ? quickSenderEmail.trim() : undefined,
       });
       if (res.ok) {
+        const warningNote = res.data.logWarning ? ` (${String(res.data.logWarning)})` : '';
         setQuickResult({
           ok: true,
-          message: `Dispatched via ${quickChannel.toUpperCase()} (${String(res.data.messageId || 'sent')})`,
+          message: `Dispatched via ${quickChannel.toUpperCase()} (${String(res.data.messageId || 'sent')})${warningNote}`,
         });
         setQuickTo('');
         setQuickMessage('');
@@ -111,9 +120,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       } else {
         setQuickResult({
           ok: false,
-          message: String(res.data.error || 'Gateway dispatch failed'),
+          message: String(res.data.error || res.data.message || 'Gateway dispatch failed'),
         });
       }
+    } catch (err) {
+      setQuickResult({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unexpected dispatch error',
+      });
     } finally {
       setSending(false);
     }
@@ -122,34 +136,52 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const handleBootstrap = async () => {
     if (!onBootstrapColab) return;
     setBootstrapping(true);
+    setBootstrapError('');
     try {
       await onBootstrapColab();
+    } catch (err) {
+      setBootstrapError(err instanceof Error ? err.message : 'Unable to register SunMedX Colab tenant.');
     } finally {
       setBootstrapping(false);
     }
   };
 
   const providers = health?.providers;
+  const selectedProvider = providers?.[quickChannel];
 
   return (
     <div className="space-y-6">
       {/* Bootstrap prompt for admin when no tenants exist yet */}
       {isAdmin && tenants.length === 0 && (
-        <div className="bg-[#0D122B] text-white rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-semibold text-white">Initialize Primary Workspace</h2>
-            <p className="text-sm text-slate-300 mt-1">
-              Register SunMedX Colab as your first enterprise tenant to issue API keys and log dispatches.
-            </p>
+        <div className="bg-[#0D122B] text-white rounded-xl p-6 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-white">Initialize Primary Workspace</h2>
+              <p className="text-sm text-slate-300 mt-1">
+                Register SunMedX Colab as your first enterprise tenant to issue API keys and log dispatches.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={bootstrapping}
+              onClick={handleBootstrap}
+              className="px-4 py-2.5 text-sm font-semibold text-white bg-[#059669] hover:bg-[#047857] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              {bootstrapping ? 'Creating...' : 'Create SunMedX Colab Tenant'}
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={bootstrapping}
-            onClick={handleBootstrap}
-            className="px-4 py-2.5 text-sm font-semibold text-white bg-[#059669] hover:bg-[#047857] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-          >
-            {bootstrapping ? 'Creating...' : 'Create SunMedX Colab Tenant'}
-          </button>
+          {bootstrapError && (
+            <p className="text-xs text-rose-300 bg-rose-950/50 border border-rose-500/40 rounded-lg px-3 py-2">
+              {bootstrapError}
+            </p>
+          )}
+        </div>
+      )}
+
+      {healthError && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>Gateway API unreachable: {healthError}</span>
         </div>
       )}
 
@@ -391,6 +423,21 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               )}
             </div>
 
+            {quickChannel === 'email' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  From Email (Optional Verified Brevo Sender Override)
+                </label>
+                <input
+                  type="email"
+                  value={quickSenderEmail}
+                  onChange={(e) => setQuickSenderEmail(e.target.value)}
+                  placeholder={userEmail || tenants[0]?.senderEmail || 'verified-sender@yourdomain.com'}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0263E0]/20 focus:border-[#0263E0]"
+                />
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 Message Content
@@ -405,6 +452,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               />
             </div>
 
+            {selectedProvider && !selectedProvider.configured && (
+              <div className="p-3 rounded-lg border bg-amber-50 border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Missing gateway secret(s) for {quickChannel.toUpperCase()}:{' '}
+                  <span className="font-mono font-semibold">
+                    {(selectedProvider.missing || []).join(', ') || 'Check Worker secrets'}
+                  </span>
+                </span>
+              </div>
+            )}
+
             {quickResult && (
               <div
                 className={`p-3 rounded-lg border text-xs flex items-center gap-2 ${
@@ -418,7 +477,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 ) : (
                   <AlertCircle className="w-4 h-4 shrink-0" />
                 )}
-                <span>{quickResult.message}</span>
+                <span className="break-words">{quickResult.message}</span>
               </div>
             )}
 

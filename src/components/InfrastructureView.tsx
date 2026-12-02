@@ -112,7 +112,7 @@ export const InfrastructureView: React.FC<InfrastructureViewProps> = ({
             <h2 className="text-base font-semibold">GitHub CI/CD</h2>
           </div>
           <p className="text-xs text-slate-500 mt-2">
-            Automated build and deployment to Cloudflare Pages on push to main
+            Automated build and deployment to Cloudflare Workers on push to main
           </p>
           <dl className="mt-4 space-y-2 text-xs">
             <div className="flex justify-between gap-2 py-1.5 border-b border-slate-100">
@@ -210,9 +210,9 @@ export const InfrastructureView: React.FC<InfrastructureViewProps> = ({
             <p className="font-mono text-slate-600 leading-relaxed">
               BREVO_API_KEY
               <br />
-              MASTER_ADMIN_KEY
+              BREVO_SENDER_EMAIL
               <br />
-              FIREBASE_WEB_API_KEY
+              MASTER_ADMIN_KEY
             </p>
           </div>
         </div>

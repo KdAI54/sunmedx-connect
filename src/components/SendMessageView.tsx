@@ -8,11 +8,13 @@ import {
   Smartphone,
   Users,
 } from 'lucide-react';
-import type { ChannelType, TemplateRecord, TenantRecord } from '../types/connect';
+import type { ChannelType, GatewayHealthResponse, TemplateRecord, TenantRecord } from '../types/connect';
 
 interface SendMessageViewProps {
+  health?: GatewayHealthResponse | null;
   tenants: TenantRecord[];
   templates: TemplateRecord[];
+  userEmail?: string;
   onSendSingle: (payload: {
     channel: ChannelType;
     to: string;
@@ -21,6 +23,7 @@ interface SendMessageViewProps {
     message: string;
     mediaUrl?: string;
     tenantId?: string;
+    senderEmailOverride?: string;
   }) => Promise<{ ok: boolean; data: Record<string, unknown> }>;
   onSendBulk: (payload: {
     channel: ChannelType;
@@ -28,6 +31,7 @@ interface SendMessageViewProps {
     subject?: string;
     message: string;
     tenantId?: string;
+    senderEmailOverride?: string;
   }) => Promise<{ ok: boolean; data: Record<string, unknown> }>;
 }
 
@@ -40,8 +44,10 @@ function interpolateTemplate(body: string, values: Record<string, string>): stri
 }
 
 export const SendMessageView: React.FC<SendMessageViewProps> = ({
+  health,
   tenants,
   templates,
+  userEmail,
   onSendSingle,
   onSendBulk,
 }) => {
@@ -55,6 +61,7 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
   const [toName, setToName] = useState('');
   const [bulkRecipientsText, setBulkRecipientsText] = useState('');
   const [subject, setSubject] = useState('');
+  const [senderEmailOverride, setSenderEmailOverride] = useState('');
   const [message, setMessage] = useState('');
   const [mediaUrl, setMediaUrl] = useState('');
 
@@ -99,6 +106,7 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
     setApiResponse(null);
     try {
       const tenantId = selectedTenantId || tenants[0]?.id;
+      const fromOverride = channel === 'email' && senderEmailOverride.trim() ? senderEmailOverride.trim() : undefined;
       if (mode === 'single') {
         const res = await onSendSingle({
           channel,
@@ -108,6 +116,7 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
           message: finalMessage.trim(),
           mediaUrl: channel === 'whatsapp' && mediaUrl.trim() ? mediaUrl.trim() : undefined,
           tenantId,
+          senderEmailOverride: fromOverride,
         });
         setApiResponse({ ok: res.ok, payload: res.data });
       } else {
@@ -121,13 +130,23 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
           subject: channel === 'email' ? subject.trim() || 'Notification from SunMedX Connect' : undefined,
           message: finalMessage.trim(),
           tenantId,
+          senderEmailOverride: fromOverride,
         });
         setApiResponse({ ok: res.ok, payload: res.data });
       }
+    } catch (err) {
+      setApiResponse({
+        ok: false,
+        payload: {
+          error: err instanceof Error ? err.message : 'Unexpected gateway dispatch error',
+        },
+      });
     } finally {
       setSubmitting(false);
     }
   };
+
+  const selectedProvider = health?.providers?.[channel];
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -304,16 +323,30 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
           )}
 
           {channel === 'email' && (
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">Email Subject</label>
-              <input
-                type="text"
-                required
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                placeholder="Urgent Case Update · SunMedX Colab"
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500/30 focus:border-cyan-600"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Email Subject</label>
+                <input
+                  type="text"
+                  required
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  placeholder="Urgent Case Update · SunMedX Colab"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500/30 focus:border-cyan-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  From Email (Optional Brevo Verified Sender)
+                </label>
+                <input
+                  type="email"
+                  value={senderEmailOverride}
+                  onChange={(e) => setSenderEmailOverride(e.target.value)}
+                  placeholder={userEmail || tenants[0]?.senderEmail || 'verified-sender@yourdomain.com'}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500/30 focus:border-cyan-600"
+                />
+              </div>
             </div>
           )}
 
@@ -358,6 +391,18 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500/30 focus:border-cyan-600"
             />
           </div>
+
+          {selectedProvider && !selectedProvider.configured && (
+            <div className="p-3 rounded-lg border bg-amber-50 border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Gateway reports missing secret(s) for {channel.toUpperCase()}:{' '}
+                <span className="font-mono font-semibold">
+                  {(selectedProvider.missing || []).join(', ') || 'Check Worker secrets'}
+                </span>
+              </span>
+            </div>
+          )}
 
           <div className="flex justify-end">
             <button

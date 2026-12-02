@@ -92,6 +92,21 @@ function sortByCreatedAtDesc<T extends { createdAt?: unknown }>(items: T[]): T[]
   });
 }
 
+async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  if (!text) {
+    return { error: `Empty response from gateway (HTTP ${res.status})` };
+  }
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return {
+      error: `Unexpected non-JSON response from gateway (HTTP ${res.status}). Verify /api/* Worker routing.`,
+      rawPreview: text.slice(0, 200),
+    };
+  }
+}
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -104,6 +119,7 @@ export default function App() {
 
   const [health, setHealth] = useState<GatewayHealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
+  const [healthError, setHealthError] = useState('');
 
   const [tenants, setTenants] = useState<TenantRecord[]>([]);
   const [templates, setTemplates] = useState<TemplateRecord[]>([]);
@@ -111,14 +127,17 @@ export default function App() {
 
   const fetchHealth = useCallback(async () => {
     setHealthLoading(true);
+    setHealthError('');
     try {
       const res = await fetch('/api/health');
-      if (res.ok) {
-        const data = (await res.json()) as GatewayHealthResponse;
-        setHealth(data);
+      const data = await parseJsonSafe(res);
+      if (res.ok && data.providers) {
+        setHealth(data as unknown as GatewayHealthResponse);
+      } else {
+        setHealthError(String(data.error || `Gateway health returned HTTP ${res.status}`));
       }
-    } catch {
-      // Gateway health unreachable
+    } catch (err) {
+      setHealthError(err instanceof Error ? err.message : 'Unable to reach /api/health gateway.');
     } finally {
       setHealthLoading(false);
     }
@@ -267,13 +286,19 @@ export default function App() {
       provider: 'twilio' | 'brevo' | 'gateway';
       providerMessageId?: string;
       error?: string;
-    }) => {
-      if (!user || !entry.tenant) return;
+    }): Promise<{ logged: boolean; warning?: string }> => {
+      if (!user) return { logged: false };
+      if (!entry.tenant) {
+        return {
+          logged: false,
+          warning: 'No workspace tenant registered yet; message dispatched without Firestore log.',
+        };
+      }
       const safeMessageId = entry.messageId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
       const logDoc: Record<string, unknown> = {
         messageId: safeMessageId,
         tenantId: entry.tenant.id,
-        tenantName: entry.tenant.name.slice(0, 120),
+        tenantName: (entry.tenant.name || 'Workspace').slice(0, 120),
         ownerUid: entry.tenant.ownerUid,
         channel: entry.channel,
         to: entry.to.slice(0, 180),
@@ -294,9 +319,16 @@ export default function App() {
             updatedAt: serverTimestamp(),
           });
         }
+        return { logged: true };
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `connect_logs/${safeMessageId}`);
+        try {
+          handleFirestoreError(err, OperationType.WRITE, `connect_logs/${safeMessageId}`);
+        } catch (wrappedErr) {
+          const msg = wrappedErr instanceof Error ? wrappedErr.message : String(err);
+          return { logged: false, warning: `Firestore log write warning: ${msg}` };
+        }
       }
+      return { logged: false };
     },
     [user, isAdmin]
   );
@@ -309,6 +341,7 @@ export default function App() {
     message: string;
     mediaUrl?: string;
     tenantId?: string;
+    senderEmailOverride?: string;
   }) => {
     if (!user) return { ok: false, data: { error: 'Authentication required' } };
     const token = await user.getIdToken();
@@ -326,15 +359,17 @@ export default function App() {
         subject: payload.subject,
         message: payload.message,
         mediaUrl: payload.mediaUrl,
+        tenantId: targetTenant?.id,
         senderName: targetTenant?.senderName,
         senderEmail: targetTenant?.senderEmail,
+        senderEmailOverride: payload.senderEmailOverride,
         addFooter: targetTenant?.addFooter,
       }),
     });
 
-    const data = (await res.json()) as Record<string, unknown>;
+    const data = await parseJsonSafe(res);
     const msgId = String(data.messageId || `msg_${Date.now()}`);
-    await recordLogEntry({
+    const logRes = await recordLogEntry({
       messageId: msgId,
       tenant: targetTenant,
       channel: payload.channel,
@@ -347,6 +382,10 @@ export default function App() {
       error: !res.ok ? String(data.error || 'Gateway error') : undefined,
     });
 
+    if (logRes.warning) {
+      data.logWarning = logRes.warning;
+    }
+
     return { ok: res.ok, data };
   };
 
@@ -356,6 +395,7 @@ export default function App() {
     subject?: string;
     message: string;
     tenantId?: string;
+    senderEmailOverride?: string;
   }) => {
     if (!user) return { ok: false, data: { error: 'Authentication required' } };
     const token = await user.getIdToken();
@@ -372,12 +412,14 @@ export default function App() {
         recipients: payload.recipients,
         subject: payload.subject,
         message: payload.message,
+        tenantId: targetTenant?.id,
         senderName: targetTenant?.senderName,
         senderEmail: targetTenant?.senderEmail,
+        senderEmailOverride: payload.senderEmailOverride,
       }),
     });
 
-    const data = (await res.json()) as {
+    const data = (await parseJsonSafe(res)) as Record<string, unknown> & {
       batchId?: string;
       results?: Array<{ to: string; status: 'sent' | 'failed'; messageId?: string; error?: string }>;
     };
@@ -398,7 +440,7 @@ export default function App() {
       }
     }
 
-    return { ok: res.ok, data: data as Record<string, unknown> };
+    return { ok: res.ok, data };
   };
 
   const handleCreateTemplate = async (input: {
@@ -462,7 +504,7 @@ export default function App() {
       body: JSON.stringify(input),
     });
 
-    const data = (await res.json()) as {
+    const data = (await parseJsonSafe(res)) as {
       error?: string;
       tenant?: {
         id: string;
@@ -543,7 +585,7 @@ export default function App() {
       }),
     });
 
-    const data = (await res.json()) as {
+    const data = (await parseJsonSafe(res)) as {
       error?: string;
       newApiKey?: string;
       keyPreview?: string;
@@ -755,7 +797,7 @@ export default function App() {
             <div className="grid grid-cols-3 gap-6 pt-6 border-t border-white/10 text-xs">
               <div>
                 <p className="text-slate-400">Edge Runtime</p>
-                <p className="text-sm font-semibold text-white mt-1">Cloudflare Pages</p>
+                <p className="text-sm font-semibold text-white mt-1">Cloudflare Workers</p>
               </div>
               <div>
                 <p className="text-slate-400">Audit Store</p>
@@ -936,10 +978,12 @@ export default function App() {
             <OverviewView
               health={health}
               healthLoading={healthLoading}
+              healthError={healthError}
               onRefreshHealth={() => void fetchHealth()}
               tenants={tenants}
               logs={logs}
               isAdmin={isAdmin}
+              userEmail={user.email || ''}
               onQuickSend={handleSendSingle}
               onNavigate={(tab) => setActiveTab(tab as TabKey)}
               onBootstrapColab={handleBootstrapColab}
@@ -948,8 +992,10 @@ export default function App() {
 
           {activeTab === 'send' && (
             <SendMessageView
+              health={health}
               tenants={tenants}
               templates={templates}
+              userEmail={user.email || ''}
               onSendSingle={handleSendSingle}
               onSendBulk={handleSendBulk}
             />

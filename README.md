@@ -18,7 +18,9 @@ In **Cloudflare Dashboard → Workers & Pages → sunmedx-connect → Settings �
 - `TWILIO_WHATSAPP_NUMBER` (e.g. `whatsapp:+14155238886`)
 - `TWILIO_SMS_NUMBER` (e.g. `+1xxxxxxxxxx`)
 - `BREVO_API_KEY`
-- `FIREBASE_WEB_API_KEY`
+- `BREVO_SENDER_EMAIL` (your verified Brevo sender email address, e.g. `noreply@yourdomain.com`)
+- `BREVO_SENDER_NAME` (optional display name, defaults to `SunMedX Connect`)
+- `FIREBASE_WEB_API_KEY` (optional override; defaults to `firebase-applet-config.json`)
 - `MASTER_ADMIN_KEY`
 
 Optionally create two KV namespaces (`TENANTS` and `RATE_LIMITS`) and either bind them in Cloudflare Dashboard or uncomment their IDs in `wrangler.toml`.

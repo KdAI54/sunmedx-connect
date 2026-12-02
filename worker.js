@@ -19,6 +19,51 @@ const ALLOWED_ORIGINS = new Set([
   'http://localhost:8787',
 ]);
 
+function cleanSecret(val) {
+  if (typeof val !== 'string') return '';
+  let trimmed = val.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function getMissingVars(env) {
+  const sid = cleanSecret(env.TWILIO_ACCOUNT_SID);
+  const token = cleanSecret(env.TWILIO_AUTH_TOKEN);
+  const waNum = cleanSecret(env.TWILIO_WHATSAPP_NUMBER);
+  const smsNum = cleanSecret(env.TWILIO_SMS_NUMBER);
+  const brevoKey = cleanSecret(env.BREVO_API_KEY);
+  const brevoSender = cleanSecret(env.BREVO_SENDER_EMAIL);
+
+  const waMissing = [];
+  if (!sid) waMissing.push('TWILIO_ACCOUNT_SID');
+  if (!token) waMissing.push('TWILIO_AUTH_TOKEN');
+  if (!waNum) waMissing.push('TWILIO_WHATSAPP_NUMBER');
+
+  const smsMissing = [];
+  if (!sid) smsMissing.push('TWILIO_ACCOUNT_SID');
+  if (!token) smsMissing.push('TWILIO_AUTH_TOKEN');
+  if (!smsNum) smsMissing.push('TWILIO_SMS_NUMBER');
+
+  const emailMissing = [];
+  if (!brevoKey) emailMissing.push('BREVO_API_KEY');
+
+  return {
+    whatsapp: { provider: 'twilio', configured: waMissing.length === 0, missing: waMissing },
+    sms: { provider: 'twilio', configured: smsMissing.length === 0, missing: smsMissing },
+    email: {
+      provider: 'brevo',
+      configured: emailMissing.length === 0,
+      missing: emailMissing,
+      senderConfigured: Boolean(brevoSender),
+    },
+  };
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -53,23 +98,19 @@ export default {
       // PUBLIC HEALTH ENDPOINT
       // ==========================================
       if (isPublicHealth && request.method === 'GET') {
-        const twilioReady = Boolean(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN);
+        const providers = getMissingVars(env);
         return json({
           status: 'operational',
-          platform: env.PLATFORM_NAME || 'SunMedX Connect',
+          platform: cleanSecret(env.PLATFORM_NAME) || 'SunMedX Connect',
           version: '1.0.0',
           channels: ['whatsapp', 'sms', 'email'],
-          providers: {
-            whatsapp: { provider: 'twilio', configured: twilioReady && Boolean(env.TWILIO_WHATSAPP_NUMBER) },
-            sms: { provider: 'twilio', configured: twilioReady && Boolean(env.TWILIO_SMS_NUMBER) },
-            email: { provider: 'brevo', configured: Boolean(env.BREVO_API_KEY) },
-          },
+          providers,
           infrastructure: {
-            firebaseProjectId: env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
-            firestoreDatabaseId: env.FIREBASE_DATABASE_ID || firebaseConfig.firestoreDatabaseId,
+            firebaseProjectId: cleanSecret(env.FIREBASE_PROJECT_ID) || firebaseConfig.projectId,
+            firestoreDatabaseId: cleanSecret(env.FIREBASE_DATABASE_ID) || firebaseConfig.firestoreDatabaseId,
             cloudflareTarget: 'worker-with-assets',
           },
-          environment: env.ENVIRONMENT || 'production',
+          environment: cleanSecret(env.ENVIRONMENT) || 'production',
           timestamp: new Date().toISOString(),
         });
       }
@@ -77,24 +118,26 @@ export default {
       // ==========================================
       // AUTHENTICATE REQUESTS (X-API-Key or Bearer)
       // ==========================================
-      const apiKey =
-        request.headers.get('X-API-Key') ||
-        request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '').trim();
+      const rawAuth = request.headers.get('Authorization') || '';
+      const bearerToken = rawAuth.toLowerCase().startsWith('bearer ') ? rawAuth.slice(7).trim() : '';
+      const apiKey = cleanSecret(request.headers.get('X-API-Key')) || bearerToken;
 
       if (!apiKey) {
         return json({ error: 'Unauthorized', message: 'X-API-Key or Bearer token required' }, 401);
       }
 
       let tenant = null;
+      let firebaseIdToken = '';
+      const masterKey = cleanSecret(env.MASTER_ADMIN_KEY);
 
-      if (env.MASTER_ADMIN_KEY && constantTimeEqual(apiKey, env.MASTER_ADMIN_KEY)) {
+      if (masterKey && constantTimeEqual(apiKey, masterKey)) {
         tenant = {
           id: 'sunmedx_admin',
           name: 'SunMedX Admin',
           plan: 'enterprise',
           isAdmin: true,
-          senderName: 'SunMedX Connect',
-          senderEmail: 'noreply@sunmedx.com',
+          senderName: cleanSecret(env.BREVO_SENDER_NAME) || 'SunMedX Connect',
+          senderEmail: cleanSecret(env.BREVO_SENDER_EMAIL) || 'noreply@sunmedx.com',
           limits: PLAN_LIMITS.enterprise,
           settings: { addFooter: true },
         };
@@ -110,19 +153,25 @@ export default {
           return json({ error: `Account ${tenant.status}` }, 403);
         }
       } else {
-        const fbWebApiKey = env.FIREBASE_WEB_API_KEY || firebaseConfig.apiKey;
-        const fbUser = await verifyFirebaseToken(fbWebApiKey, apiKey);
-        if (!fbUser) {
-          return json({ error: 'Invalid or expired session token' }, 401);
+        const verification = await verifyFirebaseToken(env, apiKey);
+        if (!verification.user) {
+          return json(
+            {
+              error: verification.reason || 'Invalid or expired session token',
+            },
+            401
+          );
         }
+        firebaseIdToken = apiKey;
+        const fbUser = verification.user;
         const isAdmin = fbUser.email.toLowerCase() === 'gml87518@gmail.com';
         tenant = {
           id: isAdmin ? 'sunmedx_admin' : fbUser.uid,
           name: fbUser.name || fbUser.email,
           plan: isAdmin ? 'enterprise' : 'starter',
           isAdmin,
-          senderName: 'SunMedX Connect',
-          senderEmail: fbUser.email,
+          senderName: cleanSecret(env.BREVO_SENDER_NAME) || 'SunMedX Connect',
+          senderEmail: cleanSecret(env.BREVO_SENDER_EMAIL) || fbUser.email,
           limits: isAdmin ? PLAN_LIMITS.enterprise : PLAN_LIMITS.starter,
           settings: { addFooter: true },
         };
@@ -151,8 +200,16 @@ export default {
         if (path.endsWith('/email')) channel = 'email';
         if (!channel) channel = body.to?.includes('@') ? 'email' : 'whatsapp';
 
-        if (!body.to) {
+        if (!['whatsapp', 'sms', 'email'].includes(channel)) {
+          return json({ error: `Unsupported channel: ${channel}` }, 400);
+        }
+
+        if (!body.to || typeof body.to !== 'string' || !body.to.trim()) {
           return json({ error: '"to" field required' }, 400);
+        }
+
+        if (!body.templateId && (typeof body.message !== 'string' || !body.message.trim())) {
+          return json({ error: '"message" field required' }, 400);
         }
 
         const rateOk = await checkMinuteRateLimit(env, tenant.id, channel);
@@ -182,73 +239,118 @@ export default {
         const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
         try {
-          const providerResult = await dispatchMessage(env, tenant, channel, body);
+          const providerResult = await dispatchMessage(env, tenant, channel, {
+            ...body,
+            to: body.to.trim(),
+          });
 
           usage[channel] = (usage[channel] || 0) + 1;
           await env.RATE_LIMITS?.put(usageKey, JSON.stringify(usage), {
             expirationTtl: 60 * 60 * 24 * 35,
           });
 
-          ctx.waitUntil(
-            logToFirebase(env, msgId, {
-              messageId: msgId,
-              tenantId: tenant.id,
-              tenantName: tenant.name,
-              ownerUid: tenant.id,
-              channel,
-              to: body.to,
-              status: 'sent',
-              provider: channel === 'email' ? 'brevo' : 'twilio',
-              providerMessageId: providerResult.providerMessageId || '',
-              createdAt: new Date().toISOString(),
-            })
-          );
+          if (firebaseIdToken && body.tenantId) {
+            ctx.waitUntil(
+              logToFirebase(env, firebaseIdToken, msgId, {
+                messageId: msgId,
+                tenantId: body.tenantId,
+                tenantName: tenant.name,
+                ownerUid: tenant.id,
+                channel,
+                to: body.to.trim(),
+                status: 'sent',
+                provider: channel === 'email' ? 'brevo' : 'twilio',
+                providerMessageId: providerResult.providerMessageId || '',
+                createdAt: new Date().toISOString(),
+              })
+            );
+          }
 
           return json({
             success: true,
             messageId: msgId,
             channel,
-            to: body.to,
+            to: body.to.trim(),
             status: 'sent',
             provider: channel === 'email' ? 'brevo' : 'twilio',
             providerMessageId: providerResult.providerMessageId || '',
             timestamp: new Date().toISOString(),
           });
         } catch (error) {
-          ctx.waitUntil(
-            logToFirebase(env, msgId, {
-              messageId: msgId,
-              tenantId: tenant.id,
-              tenantName: tenant.name,
-              ownerUid: tenant.id,
-              channel,
-              to: body.to,
-              status: 'failed',
-              provider: channel === 'email' ? 'brevo' : 'twilio',
-              error: error.message,
-              createdAt: new Date().toISOString(),
-            })
-          );
-          return json({ success: false, messageId: msgId, error: error.message }, 500);
+          const errMessage = error instanceof Error ? error.message : 'Provider dispatch error';
+          if (firebaseIdToken && body.tenantId) {
+            ctx.waitUntil(
+              logToFirebase(env, firebaseIdToken, msgId, {
+                messageId: msgId,
+                tenantId: body.tenantId,
+                tenantName: tenant.name,
+                ownerUid: tenant.id,
+                channel,
+                to: body.to.trim(),
+                status: 'failed',
+                provider: channel === 'email' ? 'brevo' : 'twilio',
+                error: errMessage,
+                createdAt: new Date().toISOString(),
+              })
+            );
+          }
+          const status = error && typeof error === 'object' && 'statusCode' in error ? Number(error.statusCode) || 500 : 500;
+          return json({ success: false, messageId: msgId, error: errMessage }, status);
         }
       }
 
       // BULK SEND
       if (path === '/api/send/bulk' && request.method === 'POST') {
-        const body = await request.json();
-        const { recipients, channel = 'whatsapp', message, subject, templateId, templateParams } = body;
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return json({ error: 'Invalid JSON body' }, 400);
+        }
 
+        const {
+          recipients,
+          channel = 'whatsapp',
+          message,
+          subject,
+          templateId,
+          templateParams,
+          senderName,
+          senderEmail,
+          senderEmailOverride,
+          replyTo,
+          addFooter,
+        } = body;
+
+        if (!['whatsapp', 'sms', 'email'].includes(channel)) {
+          return json({ error: `Unsupported channel: ${channel}` }, 400);
+        }
         if (!Array.isArray(recipients) || recipients.length === 0) {
           return json({ error: 'recipients array required' }, 400);
         }
         if (recipients.length > 50) {
           return json({ error: 'Max 50 recipients per bulk request' }, 400);
         }
+        if (!templateId && (typeof message !== 'string' || !message.trim())) {
+          return json({ error: 'message is required' }, 400);
+        }
+
+        const month = new Date().toISOString().slice(0, 7);
+        const usageKey = `usage:${tenant.id}:${month}`;
+        const usage = (await env.RATE_LIMITS?.get(usageKey, { type: 'json' })) || {
+          whatsapp: 0,
+          sms: 0,
+          email: 0,
+        };
 
         const results = [];
         for (const entry of recipients) {
-          const to = typeof entry === 'string' ? entry : entry.to;
+          const to = String(typeof entry === 'string' ? entry : entry.to || '').trim();
           const params = typeof entry === 'object' ? entry.params : templateParams;
+          if (!to) {
+            results.push({ to: '', status: 'failed', error: 'Empty recipient' });
+            continue;
+          }
           try {
             const providerResult = await dispatchMessage(env, tenant, channel, {
               to,
@@ -256,7 +358,13 @@ export default {
               subject,
               templateId,
               templateParams: params,
+              senderName,
+              senderEmail,
+              senderEmailOverride,
+              replyTo,
+              addFooter,
             });
+            usage[channel] = (usage[channel] || 0) + 1;
             results.push({
               to,
               status: 'sent',
@@ -264,16 +372,22 @@ export default {
               providerMessageId: providerResult.providerMessageId || '',
             });
           } catch (e) {
-            results.push({ to, status: 'failed', error: e.message });
+            results.push({ to, status: 'failed', error: e instanceof Error ? e.message : 'Failed' });
           }
           await new Promise((r) => setTimeout(r, 150));
         }
 
+        await env.RATE_LIMITS?.put(usageKey, JSON.stringify(usage), {
+          expirationTtl: 60 * 60 * 24 * 35,
+        });
+
+        const sent = results.filter((r) => r.status === 'sent').length;
+        const failed = results.filter((r) => r.status === 'failed').length;
         return json({
-          success: true,
+          success: sent > 0,
           total: recipients.length,
-          sent: results.filter((r) => r.status === 'sent').length,
-          failed: results.filter((r) => r.status === 'failed').length,
+          sent,
+          failed,
           results,
         });
       }
@@ -324,7 +438,12 @@ export default {
         if (!tenant.isAdmin) {
           return json({ error: 'Admin only' }, 403);
         }
-        const body = await request.json();
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return json({ error: 'Invalid JSON body' }, 400);
+        }
         const { name, email, plan = 'starter', domain, senderName, senderEmail } = body;
         if (!name || !email) {
           return json({ error: 'name and email required' }, 400);
@@ -389,11 +508,24 @@ export default {
         if (!tenant.isAdmin) {
           return json({ error: 'Admin only' }, 403);
         }
-        const { tenantId } = await request.json();
-        const tenantData = await env.TENANTS?.get(`id:${tenantId}`, { type: 'json' });
-        if (!tenantData) {
-          return json({ error: 'Tenant not found' }, 404);
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return json({ error: 'Invalid JSON body' }, 400);
         }
+        const { tenantId } = body;
+        const tenantData = (await env.TENANTS?.get(`id:${tenantId}`, { type: 'json' })) || {
+          id: tenantId,
+          name: body.name || tenantId,
+          email: body.email || 'ops@sunmedx.com',
+          plan: body.plan || 'starter',
+          senderName: body.senderName || body.name || 'SunMedX Connect',
+          senderEmail: body.senderEmail || body.email || 'noreply@sunmedx.com',
+          status: 'active',
+          limits: PLAN_LIMITS[body.plan] || PLAN_LIMITS.starter,
+          settings: { addFooter: true },
+        };
 
         if (tenantData.keyHash) {
           await env.TENANTS?.delete(`hash:${tenantData.keyHash}`);
@@ -446,13 +578,59 @@ export default {
 
       return json({ error: 'Endpoint not found' }, 404);
     } catch (err) {
-      return json({ error: 'Internal Worker Error', message: err instanceof Error ? err.message : 'Unexpected error' }, 500);
+      return json(
+        { error: 'Internal Worker Error', message: err instanceof Error ? err.message : 'Unexpected error' },
+        500
+      );
     }
   },
 };
 
+function createHttpError(message, statusCode) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function normalizePhone(raw) {
+  const trimmed = String(raw || '').trim();
+  let digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 15) {
+    throw createHttpError('Invalid phone number. Include country code, e.g. +919876543210.', 400);
+  }
+  if (digits.length === 10 && !trimmed.startsWith('+')) {
+    digits = `91${digits}`;
+  }
+  return `+${digits}`;
+}
+
+function normalizeTwilioFrom(raw, isWhatsapp) {
+  const cleaned = cleanSecret(raw);
+  if (!cleaned) return '';
+  if (isWhatsapp) {
+    const withoutPrefix = cleaned.replace(/^whatsapp:/i, '').trim();
+    const digits = withoutPrefix.replace(/[\s()-]/g, '');
+    const withPlus = digits.startsWith('+') ? digits : `+${digits.replace(/^\+/, '')}`;
+    return `whatsapp:${withPlus}`;
+  }
+  // Support alphanumeric Sender ID for SMS if letters exist
+  if (/[a-zA-Z]/.test(cleaned)) return cleaned;
+  const digits = cleaned.replace(/[\s()-]/g, '');
+  return digits.startsWith('+') ? digits : `+${digits.replace(/^\+/, '')}`;
+}
+
+async function parseProviderJson(res) {
+  const raw = await res.text();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { message: raw.slice(0, 300) };
+  }
+}
+
 async function dispatchMessage(env, tenant, channel, body) {
-  let msgBody = body.message || '';
+  let msgBody = typeof body.message === 'string' ? body.message.trim() : '';
 
   if (body.templateId && body.templateParams) {
     const templates = (await env.TENANTS?.get(`templates:${tenant.id}`, { type: 'json' })) || [];
@@ -465,26 +643,40 @@ async function dispatchMessage(env, tenant, channel, body) {
     }
   }
 
+  if (!msgBody) {
+    throw createHttpError('Message body cannot be empty.', 400);
+  }
+
+  const resolvedSenderName =
+    cleanSecret(body.senderName) || cleanSecret(env.BREVO_SENDER_NAME) || tenant.senderName || 'SunMedX Connect';
+
   if (channel === 'whatsapp' || channel === 'sms') {
-    const accountSid = env.TWILIO_ACCOUNT_SID;
-    const authToken = env.TWILIO_AUTH_TOKEN;
+    const accountSid = cleanSecret(env.TWILIO_ACCOUNT_SID);
+    const authToken = cleanSecret(env.TWILIO_AUTH_TOKEN);
     if (!accountSid || !authToken) {
-      throw new Error('Twilio credentials not configured');
+      throw createHttpError('Twilio credentials (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN) not configured.', 503);
     }
 
-    let to = String(body.to).replace(/\D/g, '');
-    if (to.length === 10) to = `91${to}`;
-    if (!to.startsWith('+')) to = `+${to}`;
+    const from =
+      channel === 'whatsapp'
+        ? normalizeTwilioFrom(env.TWILIO_WHATSAPP_NUMBER, true)
+        : normalizeTwilioFrom(env.TWILIO_SMS_NUMBER, false);
 
-    const waFrom = env.TWILIO_WHATSAPP_NUMBER?.startsWith('whatsapp:')
-      ? env.TWILIO_WHATSAPP_NUMBER
-      : `whatsapp:${env.TWILIO_WHATSAPP_NUMBER}`;
+    if (!from) {
+      throw createHttpError(
+        channel === 'whatsapp'
+          ? 'TWILIO_WHATSAPP_NUMBER is not configured in Worker secrets.'
+          : 'TWILIO_SMS_NUMBER is not configured in Worker secrets.',
+        503
+      );
+    }
 
-    const from = channel === 'whatsapp' ? waFrom : env.TWILIO_SMS_NUMBER;
-    const toFormatted = channel === 'whatsapp' ? `whatsapp:${to}` : to;
+    const normalizedTo = normalizePhone(body.to);
+    const toFormatted = channel === 'whatsapp' ? `whatsapp:${normalizedTo}` : normalizedTo;
 
-    if (channel === 'whatsapp' && tenant.settings?.addFooter !== false) {
-      msgBody += '\n\n_Sent via SunMedX Connect_';
+    const shouldAddFooter = body.addFooter !== undefined ? body.addFooter !== false : tenant.settings?.addFooter !== false;
+    if (channel === 'whatsapp' && shouldAddFooter) {
+      msgBody += `\n\n_Sent via ${resolvedSenderName} · SunMedX Connect_`;
     }
     if (channel === 'sms' && msgBody.length > 160) {
       msgBody = `${msgBody.substring(0, 157)}...`;
@@ -493,7 +685,7 @@ async function dispatchMessage(env, tenant, channel, body) {
     const formData = new URLSearchParams({ From: from, To: toFormatted, Body: msgBody });
     if (channel === 'whatsapp' && body.mediaUrl) {
       if (!isSafeHttpsUrl(body.mediaUrl)) {
-        throw new Error('mediaUrl must be a public HTTPS URL');
+        throw createHttpError('mediaUrl must be a public HTTPS URL', 400);
       }
       formData.append('MediaUrl', body.mediaUrl);
     }
@@ -510,59 +702,84 @@ async function dispatchMessage(env, tenant, channel, body) {
       }
     );
 
-    const result = await twilioRes.json();
+    const result = await parseProviderJson(twilioRes);
     if (!twilioRes.ok) {
-      throw new Error(result.message || 'Twilio API error');
+      throw createHttpError(
+        result.message || `Twilio ${channel.toUpperCase()} error (HTTP ${twilioRes.status})`,
+        twilioRes.status >= 400 && twilioRes.status < 500 ? 400 : 502
+      );
     }
     return { providerMessageId: result.sid || '' };
   }
 
   if (channel === 'email') {
     if (!body.to.includes('@')) {
-      throw new Error('Valid email address required');
+      throw createHttpError('Valid recipient email address required', 400);
     }
-    if (!env.BREVO_API_KEY) {
-      throw new Error('Brevo API key not configured');
+    const brevoKey = cleanSecret(env.BREVO_API_KEY);
+    if (!brevoKey) {
+      throw createHttpError('BREVO_API_KEY is not configured in Worker secrets.', 503);
     }
 
-    const safeTitle = escapeHtml(tenant.name || 'SunMedX Connect');
+    const resolvedSenderEmail =
+      cleanSecret(body.senderEmailOverride) ||
+      cleanSecret(env.BREVO_SENDER_EMAIL) ||
+      cleanSecret(body.senderEmail) ||
+      cleanSecret(tenant.senderEmail) ||
+      'noreply@sunmedx.com';
+
+    const safeTitle = escapeHtml(resolvedSenderName);
     const safeBody = escapeHtml(msgBody).replace(/\n/g, '<br/>');
+
+    const toRecipient = { email: body.to.trim() };
+    if (typeof body.toName === 'string' && body.toName.trim()) {
+      toRecipient.name = body.toName.trim();
+    }
+
+    const payload = {
+      sender: {
+        name: resolvedSenderName,
+        email: resolvedSenderEmail,
+      },
+      to: [toRecipient],
+      subject: (typeof body.subject === 'string' && body.subject.trim()) || 'Notification from SunMedX Connect',
+      htmlContent:
+        body.html ||
+        `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;">
+          <div style="background:#0D122B;padding:16px 24px;border-radius:8px 8px 0 0;">
+            <span style="color:#06B6D4;font-size:18px;font-weight:700;">${safeTitle}</span>
+          </div>
+          <div style="padding:24px;background:#fff;border:1px solid #E2E8F0;border-radius:0 0 8px 8px;">
+            <p style="color:#374151;font-size:15px;line-height:1.7;">${safeBody}</p>
+          </div>
+        </div>`,
+      textContent: msgBody,
+    };
+
+    if (typeof body.replyTo === 'string' && body.replyTo.trim()) {
+      payload.replyTo = { email: body.replyTo.trim() };
+    }
 
     const brevoRes = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
       headers: {
-        'api-key': env.BREVO_API_KEY,
+        'api-key': brevoKey,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        sender: {
-          name: tenant.senderName || 'SunMedX Connect',
-          email: tenant.senderEmail || 'noreply@sunmedx.com',
-        },
-        to: [{ email: body.to, name: body.toName || '' }],
-        subject: body.subject || 'Message from SunMedX Connect',
-        htmlContent:
-          body.html ||
-          `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;">
-            <div style="background:#0D122B;padding:16px 24px;border-radius:8px 8px 0 0;">
-              <span style="color:#06B6D4;font-size:18px;font-weight:700;">${safeTitle}</span>
-            </div>
-            <div style="padding:24px;background:#fff;border:1px solid #E2E8F0;border-radius:0 0 8px 8px;">
-              <p style="color:#374151;font-size:15px;line-height:1.7;">${safeBody}</p>
-            </div>
-          </div>`,
-        textContent: msgBody,
-      }),
+      body: JSON.stringify(payload),
     });
 
-    const result = await brevoRes.json();
+    const result = await parseProviderJson(brevoRes);
     if (!brevoRes.ok) {
-      throw new Error(result.message || 'Brevo API error');
+      throw createHttpError(
+        result.message || `Brevo API error (HTTP ${brevoRes.status})`,
+        brevoRes.status >= 400 && brevoRes.status < 500 ? 400 : 502
+      );
     }
     return { providerMessageId: result.messageId || '' };
   }
 
-  throw new Error(`Unsupported channel: ${channel}`);
+  throw createHttpError(`Unsupported channel: ${channel}`, 400);
 }
 
 async function checkMinuteRateLimit(env, tenantId, channel) {
@@ -575,11 +792,11 @@ async function checkMinuteRateLimit(env, tenantId, channel) {
   return true;
 }
 
-async function logToFirebase(env, docId, data) {
-  const apiKey = env.FIREBASE_WEB_API_KEY || firebaseConfig.apiKey;
-  const projectId = env.FIREBASE_PROJECT_ID || firebaseConfig.projectId;
-  if (!apiKey || !projectId) return;
-  const dbId = env.FIREBASE_DATABASE_ID || firebaseConfig.firestoreDatabaseId || '(default)';
+async function logToFirebase(env, idToken, docId, data) {
+  const apiKey = cleanSecret(env.FIREBASE_WEB_API_KEY) || firebaseConfig.apiKey;
+  const projectId = cleanSecret(env.FIREBASE_PROJECT_ID) || firebaseConfig.projectId;
+  if (!apiKey || !projectId || !idToken) return;
+  const dbId = cleanSecret(env.FIREBASE_DATABASE_ID) || firebaseConfig.firestoreDatabaseId || '(default)';
   try {
     const fields = {};
     Object.entries(data).forEach(([k, v]) => {
@@ -597,7 +814,10 @@ async function logToFirebase(env, docId, data) {
       `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/connect_logs/${encodeURIComponent(docId)}?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({ fields }),
       }
     );
@@ -606,23 +826,44 @@ async function logToFirebase(env, docId, data) {
   }
 }
 
-async function verifyFirebaseToken(apiKey, idToken) {
+async function lookupFirebaseUser(apiKey, idToken) {
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    }
+  );
+  const data = await parseProviderJson(res);
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function verifyFirebaseToken(env, idToken) {
+  const customKey = cleanSecret(env.FIREBASE_WEB_API_KEY);
+  const fallbackKey = firebaseConfig.apiKey;
+
   try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      }
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    const user = data.users?.[0];
-    if (!user?.localId || !user?.email || !user.emailVerified) return null;
-    return { uid: user.localId, email: user.email, name: user.displayName };
+    let resp = await lookupFirebaseUser(customKey || fallbackKey, idToken);
+    if (!resp.ok && customKey && fallbackKey && customKey !== fallbackKey) {
+      resp = await lookupFirebaseUser(fallbackKey, idToken);
+    }
+
+    if (!resp.ok) {
+      const apiErr = resp.data?.error?.message || 'Invalid or expired Firebase session token';
+      return { user: null, reason: `Auth failed (${apiErr})` };
+    }
+
+    const user = resp.data?.users?.[0];
+    if (!user?.localId || !user?.email) {
+      return { user: null, reason: 'Firebase user record missing UID or email' };
+    }
+    if (!user.emailVerified) {
+      return { user: null, reason: 'Signed-in Google email is not verified' };
+    }
+    return { user: { uid: user.localId, email: user.email, name: user.displayName }, reason: null };
   } catch {
-    return null;
+    return { user: null, reason: 'Unable to verify Firebase session token' };
   }
 }
 

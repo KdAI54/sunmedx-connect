@@ -64,9 +64,9 @@ export interface GatewayHealthResponse {
   version: string;
   channels: string[];
   providers: {
-    whatsapp: { provider: string; configured: boolean };
-    sms: { provider: string; configured: boolean };
-    email: { provider: string; configured: boolean };
+    whatsapp: { provider: string; configured: boolean; missing?: string[] };
+    sms: { provider: string; configured: boolean; missing?: string[] };
+    email: { provider: string; configured: boolean; missing?: string[]; senderConfigured?: boolean };
   };
   infrastructure?: {
     firebaseProjectId: string;

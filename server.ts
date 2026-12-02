@@ -237,20 +237,55 @@ async function authenticateRequest(req: Request): Promise<AuthIdentity | null> {
   return null;
 }
 
+function cleanSecret(val: string | undefined): string {
+  if (typeof val !== 'string') return '';
+  let trimmed = val.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function getProviderReadiness() {
-  const twilioAuth = Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN);
+  const sid = cleanSecret(process.env.TWILIO_ACCOUNT_SID);
+  const token = cleanSecret(process.env.TWILIO_AUTH_TOKEN);
+  const waNum = cleanSecret(process.env.TWILIO_WHATSAPP_NUMBER);
+  const smsNum = cleanSecret(process.env.TWILIO_SMS_NUMBER);
+  const brevoKey = cleanSecret(process.env.BREVO_API_KEY);
+  const brevoSender = cleanSecret(process.env.BREVO_SENDER_EMAIL);
+
+  const waMissing: string[] = [];
+  if (!sid) waMissing.push('TWILIO_ACCOUNT_SID');
+  if (!token) waMissing.push('TWILIO_AUTH_TOKEN');
+  if (!waNum) waMissing.push('TWILIO_WHATSAPP_NUMBER');
+
+  const smsMissing: string[] = [];
+  if (!sid) smsMissing.push('TWILIO_ACCOUNT_SID');
+  if (!token) smsMissing.push('TWILIO_AUTH_TOKEN');
+  if (!smsNum) smsMissing.push('TWILIO_SMS_NUMBER');
+
+  const emailMissing: string[] = [];
+  if (!brevoKey) emailMissing.push('BREVO_API_KEY');
+
   return {
     whatsapp: {
       provider: 'twilio',
-      configured: twilioAuth && Boolean(process.env.TWILIO_WHATSAPP_NUMBER),
+      configured: waMissing.length === 0,
+      missing: waMissing,
     },
     sms: {
       provider: 'twilio',
-      configured: twilioAuth && Boolean(process.env.TWILIO_SMS_NUMBER),
+      configured: smsMissing.length === 0,
+      missing: smsMissing,
     },
     email: {
       provider: 'brevo',
-      configured: Boolean(process.env.BREVO_API_KEY),
+      configured: emailMissing.length === 0,
+      missing: emailMissing,
+      senderConfigured: Boolean(brevoSender),
     },
   };
 }
@@ -290,17 +325,47 @@ function getMonthlyUsage(tenantId: string) {
 }
 
 function formatPhone(raw: string): string {
-  let digits = raw.replace(/\D/g, '');
-  if (digits.length === 10) digits = `91${digits}`;
+  const trimmed = raw.trim();
+  let digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 15) {
+    const err = new Error('Invalid phone number. Include country code, e.g. +919876543210.');
+    (err as Error & { statusCode?: number }).statusCode = 400;
+    throw err;
+  }
+  if (digits.length === 10 && !trimmed.startsWith('+')) digits = `91${digits}`;
   return `+${digits}`;
 }
 
-async function dispatchWhatsApp(body: { to: string; message: string; mediaUrl?: string }, senderName: string, addFooter: boolean) {
-  const accountSid = process.env.TWILIO_ACCOUNT_SID;
-  const authToken = process.env.TWILIO_AUTH_TOKEN;
-  const fromNumber = process.env.TWILIO_WHATSAPP_NUMBER;
+function normalizeTwilioFrom(raw: string, isWhatsapp: boolean): string {
+  const cleaned = cleanSecret(raw);
+  if (!cleaned) return '';
+  if (isWhatsapp) {
+    const withoutPrefix = cleaned.replace(/^whatsapp:/i, '').trim();
+    const digits = withoutPrefix.replace(/[\s()-]/g, '');
+    const withPlus = digits.startsWith('+') ? digits : `+${digits.replace(/^\+/, '')}`;
+    return `whatsapp:${withPlus}`;
+  }
+  if (/[a-zA-Z]/.test(cleaned)) return cleaned;
+  const digits = cleaned.replace(/[\s()-]/g, '');
+  return digits.startsWith('+') ? digits : `+${digits.replace(/^\+/, '')}`;
+}
 
-  if (!accountSid || !authToken || !fromNumber) {
+async function parseProviderJson(res: globalThis.Response): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return { message: text.slice(0, 300) };
+  }
+}
+
+async function dispatchWhatsApp(body: { to: string; message: string; mediaUrl?: string }, senderName: string, addFooter: boolean) {
+  const accountSid = cleanSecret(process.env.TWILIO_ACCOUNT_SID);
+  const authToken = cleanSecret(process.env.TWILIO_AUTH_TOKEN);
+  const normalizedFrom = normalizeTwilioFrom(process.env.TWILIO_WHATSAPP_NUMBER || '', true);
+
+  if (!accountSid || !authToken || !normalizedFrom) {
     const err = new Error('WhatsApp provider secrets (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_NUMBER) are not configured on the server.');
     (err as Error & { statusCode?: number; code?: string }).statusCode = 503;
     (err as Error & { statusCode?: number; code?: string }).code = 'PROVIDER_NOT_CONFIGURED';
@@ -312,7 +377,6 @@ async function dispatchWhatsApp(body: { to: string; message: string; mediaUrl?: 
     messageBody += `\n\n_Sent via ${senderName} · SunMedX Connect_`;
   }
 
-  const normalizedFrom = fromNumber.startsWith('whatsapp:') ? fromNumber : `whatsapp:${fromNumber}`;
   const formData = new URLSearchParams({
     From: normalizedFrom,
     To: `whatsapp:${formatPhone(body.to)}`,
@@ -337,7 +401,7 @@ async function dispatchWhatsApp(body: { to: string; message: string; mediaUrl?: 
     body: formData.toString(),
   });
 
-  const result = (await res.json()) as { sid?: string; message?: string };
+  const result = (await parseProviderJson(res)) as { sid?: string; message?: string };
   if (!res.ok) {
     throw new Error(result.message || `Twilio WhatsApp error (${res.status})`);
   }
@@ -345,9 +409,9 @@ async function dispatchWhatsApp(body: { to: string; message: string; mediaUrl?: 
 }
 
 async function dispatchSms(body: { to: string; message: string }) {
-  const accountSid = process.env.TWILIO_ACCOUNT_SID;
-  const authToken = process.env.TWILIO_AUTH_TOKEN;
-  const fromNumber = process.env.TWILIO_SMS_NUMBER;
+  const accountSid = cleanSecret(process.env.TWILIO_ACCOUNT_SID);
+  const authToken = cleanSecret(process.env.TWILIO_AUTH_TOKEN);
+  const fromNumber = normalizeTwilioFrom(process.env.TWILIO_SMS_NUMBER || '', false);
 
   if (!accountSid || !authToken || !fromNumber) {
     const err = new Error('SMS provider secrets (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_SMS_NUMBER) are not configured on the server.');
@@ -376,7 +440,7 @@ async function dispatchSms(body: { to: string; message: string }) {
     body: formData.toString(),
   });
 
-  const result = (await res.json()) as { sid?: string; message?: string };
+  const result = (await parseProviderJson(res)) as { sid?: string; message?: string };
   if (!res.ok) {
     throw new Error(result.message || `Twilio SMS error (${res.status})`);
   }
@@ -388,7 +452,7 @@ async function dispatchEmail(
   senderName: string,
   senderEmail: string
 ) {
-  const brevoKey = process.env.BREVO_API_KEY;
+  const brevoKey = cleanSecret(process.env.BREVO_API_KEY);
   if (!brevoKey) {
     const err = new Error('Email provider secret (BREVO_API_KEY) is not configured on the server.');
     (err as Error & { statusCode?: number; code?: string }).statusCode = 503;
@@ -399,12 +463,17 @@ async function dispatchEmail(
   const safeTitle = escapeHtml(senderName || 'SunMedX Connect');
   const safeBody = escapeHtml(body.message || '').replace(/\n/g, '<br/>');
 
+  const toRecipient: { email: string; name?: string } = { email: body.to.trim() };
+  if (body.toName && body.toName.trim()) {
+    toRecipient.name = body.toName.trim();
+  }
+
   const payload: Record<string, unknown> = {
     sender: {
       name: senderName || 'SunMedX Connect',
       email: senderEmail || 'noreply@sunmedx.com',
     },
-    to: [{ email: body.to, name: body.toName || '' }],
+    to: [toRecipient],
     subject: body.subject || 'Notification from SunMedX Connect',
     htmlContent:
       body.html ||
@@ -420,8 +489,8 @@ async function dispatchEmail(
     textContent: body.message || '',
   };
 
-  if (body.replyTo) {
-    payload.replyTo = { email: body.replyTo };
+  if (body.replyTo && body.replyTo.trim()) {
+    payload.replyTo = { email: body.replyTo.trim() };
   }
 
   const res = await fetch('https://api.brevo.com/v3/smtp/email', {
@@ -433,7 +502,7 @@ async function dispatchEmail(
     body: JSON.stringify(payload),
   });
 
-  const result = (await res.json()) as { messageId?: string; message?: string };
+  const result = (await parseProviderJson(res)) as { messageId?: string; message?: string };
   if (!res.ok) {
     throw new Error(result.message || `Brevo error (${res.status})`);
   }
@@ -479,7 +548,7 @@ async function startServer() {
       infrastructure: {
         firebaseProjectId: firebaseConfig.projectId,
         firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
-        cloudflareTarget: 'pages-with-functions',
+        cloudflareTarget: 'worker-with-assets',
       },
       timestamp: new Date().toISOString(),
     });
@@ -544,6 +613,7 @@ async function startServer() {
       replyTo?: string;
       senderName?: string;
       senderEmail?: string;
+      senderEmailOverride?: string;
       addFooter?: boolean;
     };
 
@@ -589,8 +659,12 @@ async function startServer() {
     }
 
     const messageId = `msg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-    const senderName = body.senderName || identity.senderName;
-    const senderEmail = body.senderEmail || identity.senderEmail;
+    const senderName = cleanSecret(body.senderName) || cleanSecret(process.env.BREVO_SENDER_NAME) || identity.senderName;
+    const senderEmail =
+      cleanSecret(body.senderEmailOverride) ||
+      cleanSecret(process.env.BREVO_SENDER_EMAIL) ||
+      cleanSecret(body.senderEmail) ||
+      identity.senderEmail;
 
     try {
       let result: { providerMessageId: string };
@@ -655,13 +729,14 @@ async function startServer() {
 
   app.post('/api/send/bulk', requireAuth, async (req: Request, res: Response) => {
     const identity = (req as Request & { authIdentity: AuthIdentity }).authIdentity;
-    const { recipients, channel = 'whatsapp', message, subject, senderName, senderEmail } = req.body as {
+    const { recipients, channel = 'whatsapp', message, subject, senderName, senderEmail, senderEmailOverride } = req.body as {
       recipients?: string[];
       channel?: ChannelType;
       message?: string;
       subject?: string;
       senderName?: string;
       senderEmail?: string;
+      senderEmailOverride?: string;
     };
 
     if (!Array.isArray(recipients) || recipients.length === 0) {
@@ -677,6 +752,13 @@ async function startServer() {
       return;
     }
 
+    const resolvedSenderName = cleanSecret(senderName) || cleanSecret(process.env.BREVO_SENDER_NAME) || identity.senderName;
+    const resolvedSenderEmail =
+      cleanSecret(senderEmailOverride) ||
+      cleanSecret(process.env.BREVO_SENDER_EMAIL) ||
+      cleanSecret(senderEmail) ||
+      identity.senderEmail;
+
     const batchId = `batch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const results: Array<{ to: string; status: 'sent' | 'failed'; messageId?: string; error?: string }> = [];
 
@@ -685,14 +767,14 @@ async function startServer() {
       const messageId = `msg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
       try {
         if (channel === 'whatsapp') {
-          await dispatchWhatsApp({ to, message: message.trim() }, senderName || identity.senderName, true);
+          await dispatchWhatsApp({ to, message: message.trim() }, resolvedSenderName, true);
         } else if (channel === 'sms') {
           await dispatchSms({ to, message: message.trim() });
         } else {
           await dispatchEmail(
             { to, subject, message: message.trim() },
-            senderName || identity.senderName,
-            senderEmail || identity.senderEmail
+            resolvedSenderName,
+            resolvedSenderEmail
           );
         }
         incrementUsage(identity.id, channel);
@@ -703,11 +785,12 @@ async function startServer() {
       await new Promise((r) => setTimeout(r, 120));
     }
 
+    const sent = results.filter((r) => r.status === 'sent').length;
     res.json({
-      success: true,
+      success: sent > 0,
       batchId,
       total: recipients.length,
-      sent: results.filter((r) => r.status === 'sent').length,
+      sent,
       failed: results.filter((r) => r.status === 'failed').length,
       results,
     });
