@@ -342,6 +342,8 @@ export default function App() {
     mediaUrl?: string;
     tenantId?: string;
     senderEmailOverride?: string;
+    contentSid?: string;
+    contentVariables?: string;
   }) => {
     if (!user) return { ok: false, data: { error: 'Authentication required' } };
     const token = await user.getIdToken();
@@ -363,7 +365,9 @@ export default function App() {
         senderName: targetTenant?.senderName,
         senderEmail: targetTenant?.senderEmail,
         senderEmailOverride: payload.senderEmailOverride,
-        addFooter: targetTenant?.addFooter,
+        contentSid: payload.contentSid,
+        contentVariables: payload.contentVariables,
+        addFooter: false,
       }),
     });
 
@@ -375,7 +379,7 @@ export default function App() {
       channel: payload.channel,
       to: payload.to,
       subject: payload.subject,
-      messagePreview: payload.message,
+      messagePreview: payload.message || (payload.contentSid ? `Template ${payload.contentSid}` : ''),
       status: res.ok && data.success ? 'sent' : 'failed',
       provider: payload.channel === 'email' ? 'brevo' : 'twilio',
       providerMessageId: typeof data.providerMessageId === 'string' ? data.providerMessageId : undefined,
@@ -387,6 +391,40 @@ export default function App() {
     }
 
     return { ok: res.ok, data };
+  };
+
+  const handleCheckStatus = async (messageId: string, providerMessageId: string) => {
+    if (!user || !providerMessageId) return null;
+    const token = await user.getIdToken();
+    const res = await fetch(
+      `/api/status/${encodeURIComponent(messageId)}?providerMessageId=${encodeURIComponent(providerMessageId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+    const data = await parseJsonSafe(res);
+    if (!res.ok) return null;
+
+    const nextStatus = data.status === 'failed' || data.status === 'delivered' ? data.status : 'sent';
+    if (isAdmin && (nextStatus === 'delivered' || nextStatus === 'failed')) {
+      const safeMessageId = messageId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+      try {
+        const updatePayload: Record<string, unknown> = {
+          status: nextStatus,
+          providerMessageId: providerMessageId.slice(0, 160),
+        };
+        if (typeof data.error === 'string' && data.error) {
+          updatePayload.error = data.error.slice(0, 500);
+        }
+        await updateDoc(doc(db, 'connect_logs', safeMessageId), updatePayload);
+      } catch {
+        // Ignore if log doesn't exist or already in terminal state
+      }
+    }
+
+    return data;
   };
 
   const handleSendBulk = async (payload: {
@@ -985,6 +1023,7 @@ export default function App() {
               isAdmin={isAdmin}
               userEmail={user.email || ''}
               onQuickSend={handleSendSingle}
+              onCheckStatus={handleCheckStatus}
               onNavigate={(tab) => setActiveTab(tab as TabKey)}
               onBootstrapColab={handleBootstrapColab}
             />
@@ -998,6 +1037,7 @@ export default function App() {
               userEmail={user.email || ''}
               onSendSingle={handleSendSingle}
               onSendBulk={handleSendBulk}
+              onCheckStatus={handleCheckStatus}
             />
           )}
 
@@ -1010,7 +1050,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'logs' && <LogsView logs={logs} />}
+          {activeTab === 'logs' && <LogsView logs={logs} onCheckStatus={handleCheckStatus} />}
 
           {activeTab === 'tenants' && isAdmin && (
             <AdminTenantsView

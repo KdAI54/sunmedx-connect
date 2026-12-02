@@ -24,6 +24,8 @@ interface SendMessageViewProps {
     mediaUrl?: string;
     tenantId?: string;
     senderEmailOverride?: string;
+    contentSid?: string;
+    contentVariables?: string;
   }) => Promise<{ ok: boolean; data: Record<string, unknown> }>;
   onSendBulk: (payload: {
     channel: ChannelType;
@@ -33,6 +35,7 @@ interface SendMessageViewProps {
     tenantId?: string;
     senderEmailOverride?: string;
   }) => Promise<{ ok: boolean; data: Record<string, unknown> }>;
+  onCheckStatus?: (messageId: string, providerMessageId: string) => Promise<Record<string, unknown> | null>;
 }
 
 function interpolateTemplate(body: string, values: Record<string, string>): string {
@@ -50,6 +53,7 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
   userEmail,
   onSendSingle,
   onSendBulk,
+  onCheckStatus,
 }) => {
   const [mode, setMode] = useState<'single' | 'bulk'>('single');
   const [channel, setChannel] = useState<ChannelType>('whatsapp');
@@ -64,8 +68,11 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
   const [senderEmailOverride, setSenderEmailOverride] = useState('');
   const [message, setMessage] = useState('');
   const [mediaUrl, setMediaUrl] = useState('');
+  const [contentSid, setContentSid] = useState('');
+  const [contentVariables, setContentVariables] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
+  const [checkingStatus, setCheckingStatus] = useState(false);
   const [apiResponse, setApiResponse] = useState<{ ok: boolean; payload: Record<string, unknown> } | null>(null);
 
   const channelTemplates = useMemo(
@@ -97,10 +104,30 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
     }
   };
 
+  const handleVerifyCarrierStatus = async (messageId: string, providerMessageId: string) => {
+    if (!onCheckStatus || !providerMessageId) return;
+    setCheckingStatus(true);
+    try {
+      const statusData = await onCheckStatus(messageId, providerMessageId);
+      if (statusData) {
+        setApiResponse((prev) => ({
+          ok: statusData.status !== 'failed',
+          payload: {
+            ...(prev?.payload || {}),
+            carrierCheck: statusData,
+          },
+        }));
+      }
+    } finally {
+      setCheckingStatus(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const finalMessage = activeTemplate ? resolvedPreview : message;
-    if (!finalMessage.trim()) return;
+    const hasContentSid = channel === 'whatsapp' && mode === 'single' && contentSid.trim().length > 0;
+    if (!finalMessage.trim() && !hasContentSid) return;
 
     setSubmitting(true);
     setApiResponse(null);
@@ -117,8 +144,18 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
           mediaUrl: channel === 'whatsapp' && mediaUrl.trim() ? mediaUrl.trim() : undefined,
           tenantId,
           senderEmailOverride: fromOverride,
+          contentSid: hasContentSid ? contentSid.trim() : undefined,
+          contentVariables: hasContentSid && contentVariables.trim() ? contentVariables.trim() : undefined,
         });
         setApiResponse({ ok: res.ok, payload: res.data });
+
+        const msgId = String(res.data.messageId || '');
+        const providerSid = typeof res.data.providerMessageId === 'string' ? res.data.providerMessageId : '';
+        if (res.ok && onCheckStatus && providerSid && (providerSid.startsWith('SM') || providerSid.startsWith('MM'))) {
+          setTimeout(() => {
+            void handleVerifyCarrierStatus(msgId, providerSid);
+          }, 2500);
+        }
       } else {
         const recipients = bulkRecipientsText
           .split(/[\n,]+/)
@@ -343,8 +380,47 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
                   type="email"
                   value={senderEmailOverride}
                   onChange={(e) => setSenderEmailOverride(e.target.value)}
-                  placeholder={userEmail || tenants[0]?.senderEmail || 'verified-sender@yourdomain.com'}
+                  placeholder={
+                    health?.providers.email.senderEmail ||
+                    userEmail ||
+                    tenants[0]?.senderEmail ||
+                    'verified-sender@yourdomain.com'
+                  }
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500/30 focus:border-cyan-600"
+                />
+                {health?.providers.email.senderEmail && (
+                  <p className="text-xs text-slate-500 mt-1">
+                    Default gateway sender: <span className="font-mono">{health.providers.email.senderEmail}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {channel === 'whatsapp' && mode === 'single' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 bg-emerald-50/50 border border-emerald-200/80 rounded-lg">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Twilio ContentSid (Optional Template)
+                </label>
+                <input
+                  type="text"
+                  value={contentSid}
+                  onChange={(e) => setContentSid(e.target.value)}
+                  placeholder="HXxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-[#059669]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  ContentVariables JSON (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={contentVariables}
+                  onChange={(e) => setContentVariables(e.target.value)}
+                  placeholder='{"1":"Dr. Rao","2":"10:30 AM"}'
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-[#059669]"
                 />
               </div>
             </div>
@@ -381,7 +457,7 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
             </div>
             <textarea
               rows={4}
-              required
+              required={!(channel === 'whatsapp' && mode === 'single' && contentSid.trim().length > 0)}
               value={activeTemplate ? resolvedPreview : message}
               onChange={(e) => {
                 setSelectedTemplateId('');
@@ -461,15 +537,35 @@ export const SendMessageView: React.FC<SendMessageViewProps> = ({
 
         {apiResponse && (
           <div className="bg-white border border-slate-200 rounded-xl p-6">
-            <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
-              {apiResponse.ok ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-              ) : (
-                <AlertCircle className="w-4 h-4 text-red-700" />
-              )}
-              <h3 className="text-sm font-semibold text-slate-900">
-                {apiResponse.ok ? 'Gateway Response (200 OK)' : 'Gateway Notice'}
-              </h3>
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                {apiResponse.ok ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-red-700" />
+                )}
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {apiResponse.ok ? 'Gateway Response (200 OK)' : 'Gateway Notice'}
+                </h3>
+              </div>
+              {onCheckStatus &&
+                typeof apiResponse.payload.providerMessageId === 'string' &&
+                (apiResponse.payload.providerMessageId.startsWith('SM') ||
+                  apiResponse.payload.providerMessageId.startsWith('MM')) && (
+                  <button
+                    type="button"
+                    disabled={checkingStatus}
+                    onClick={() =>
+                      void handleVerifyCarrierStatus(
+                        String(apiResponse.payload.messageId || ''),
+                        String(apiResponse.payload.providerMessageId)
+                      )
+                    }
+                    className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer disabled:opacity-50"
+                  >
+                    {checkingStatus ? 'Checking...' : 'Check Carrier Status'}
+                  </button>
+                )}
             </div>
             <pre className="mt-3 p-4 bg-slate-900 text-slate-100 rounded-lg text-xs font-mono overflow-x-auto leading-relaxed">
               {JSON.stringify(apiResponse.payload, null, 2)}

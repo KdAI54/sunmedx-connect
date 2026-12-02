@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Search } from 'lucide-react';
+import { AlertCircle, CheckCircle2, RefreshCw, Search } from 'lucide-react';
 import type { ChannelType, ConnectLogRecord, LogStatus } from '../types/connect';
 
 interface LogsViewProps {
   logs: ConnectLogRecord[];
+  onCheckStatus?: (messageId: string, providerMessageId: string) => Promise<Record<string, unknown> | null>;
 }
 
 function formatTime(ts: unknown): string {
@@ -22,11 +23,25 @@ function formatTime(ts: unknown): string {
   return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString();
 }
 
-export const LogsView: React.FC<LogsViewProps> = ({ logs }) => {
+export const LogsView: React.FC<LogsViewProps> = ({ logs, onCheckStatus }) => {
   const [channelFilter, setChannelFilter] = useState<'all' | ChannelType>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | LogStatus>('all');
   const [search, setSearch] = useState('');
   const [selectedLog, setSelectedLog] = useState<ConnectLogRecord | null>(null);
+  const [liveStatus, setLiveStatus] = useState<Record<string, unknown> | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const handleCheck = async (log: ConnectLogRecord) => {
+    if (!onCheckStatus || !log.providerMessageId) return;
+    setChecking(true);
+    setLiveStatus(null);
+    try {
+      const res = await onCheckStatus(log.messageId, log.providerMessageId);
+      if (res) setLiveStatus(res);
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     return logs.filter((log) => {
@@ -171,14 +186,40 @@ export const LogsView: React.FC<LogsViewProps> = ({ logs }) => {
             <h3 className="text-sm font-semibold text-slate-900 font-mono">
               {selectedLog.messageId}
             </h3>
-            <button
-              type="button"
-              onClick={() => setSelectedLog(null)}
-              className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
-            >
-              Close
-            </button>
+            <div className="flex items-center gap-3">
+              {onCheckStatus &&
+                selectedLog.provider === 'twilio' &&
+                selectedLog.providerMessageId &&
+                (selectedLog.providerMessageId.startsWith('SM') ||
+                  selectedLog.providerMessageId.startsWith('MM')) && (
+                  <button
+                    type="button"
+                    disabled={checking}
+                    onClick={() => void handleCheck(selectedLog)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${checking ? 'animate-spin' : ''}`} />
+                    {checking ? 'Checking...' : 'Check Carrier Status'}
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedLog(null);
+                  setLiveStatus(null);
+                }}
+                className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
+          {liveStatus && (
+            <div className="mt-4 p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono text-slate-800">
+              Live Twilio Status: <span className="font-semibold">{String(liveStatus.providerStatus || liveStatus.status)}</span>
+              {liveStatus.error ? ` — ${String(liveStatus.error)}` : ''}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-4 text-xs">
             <div>
               <p className="text-slate-500">Recipient</p>

@@ -31,13 +31,21 @@ function cleanSecret(val) {
   return trimmed;
 }
 
+function resolveEnvBrevoSender(env) {
+  const primary = cleanSecret(env.BREVO_EMAIL_SENDER);
+  const secondary = cleanSecret(env.BREVO_SENDER_EMAIL);
+  if (primary && primary.toLowerCase() !== 'noreply@sunmedx.com') return primary;
+  if (secondary && secondary.toLowerCase() !== 'noreply@sunmedx.com') return secondary;
+  return primary || secondary;
+}
+
 function getMissingVars(env) {
   const sid = cleanSecret(env.TWILIO_ACCOUNT_SID);
   const token = cleanSecret(env.TWILIO_AUTH_TOKEN);
   const waNum = cleanSecret(env.TWILIO_WHATSAPP_NUMBER);
   const smsNum = cleanSecret(env.TWILIO_SMS_NUMBER);
   const brevoKey = cleanSecret(env.BREVO_API_KEY);
-  const brevoSender = cleanSecret(env.BREVO_SENDER_EMAIL);
+  const brevoSender = resolveEnvBrevoSender(env);
 
   const waMissing = [];
   if (!sid) waMissing.push('TWILIO_ACCOUNT_SID');
@@ -60,6 +68,7 @@ function getMissingVars(env) {
       configured: emailMissing.length === 0,
       missing: emailMissing,
       senderConfigured: Boolean(brevoSender),
+      senderEmail: brevoSender || undefined,
     },
   };
 }
@@ -137,9 +146,9 @@ export default {
           plan: 'enterprise',
           isAdmin: true,
           senderName: cleanSecret(env.BREVO_SENDER_NAME) || 'SunMedX Connect',
-          senderEmail: cleanSecret(env.BREVO_SENDER_EMAIL) || 'noreply@sunmedx.com',
+          senderEmail: resolveEnvBrevoSender(env) || 'noreply@sunmedx.com',
           limits: PLAN_LIMITS.enterprise,
-          settings: { addFooter: true },
+          settings: { addFooter: false },
         };
       } else if (apiKey.startsWith('smx_')) {
         const keyHash = await sha256Hex(apiKey);
@@ -171,9 +180,9 @@ export default {
           plan: isAdmin ? 'enterprise' : 'starter',
           isAdmin,
           senderName: cleanSecret(env.BREVO_SENDER_NAME) || 'SunMedX Connect',
-          senderEmail: cleanSecret(env.BREVO_SENDER_EMAIL) || fbUser.email,
+          senderEmail: resolveEnvBrevoSender(env) || fbUser.email,
           limits: isAdmin ? PLAN_LIMITS.enterprise : PLAN_LIMITS.starter,
-          settings: { addFooter: true },
+          settings: { addFooter: false },
         };
       }
 
@@ -208,7 +217,7 @@ export default {
           return json({ error: '"to" field required' }, 400);
         }
 
-        if (!body.templateId && (typeof body.message !== 'string' || !body.message.trim())) {
+        if (!body.templateId && !body.contentSid && (typeof body.message !== 'string' || !body.message.trim())) {
           return json({ error: '"message" field required' }, 400);
         }
 
@@ -274,6 +283,8 @@ export default {
             status: 'sent',
             provider: channel === 'email' ? 'brevo' : 'twilio',
             providerMessageId: providerResult.providerMessageId || '',
+            providerStatus: providerResult.providerStatus || undefined,
+            senderEmailUsed: providerResult.senderEmailUsed || undefined,
             timestamp: new Date().toISOString(),
           });
         } catch (error) {
@@ -392,13 +403,45 @@ export default {
         });
       }
 
-      // STATUS
+      // STATUS (Real Twilio Lookup when SID provided)
       if (path.startsWith('/api/status/') && request.method === 'GET') {
         const messageId = path.split('/')[3] || '';
+        const sidParam = url.searchParams.get('providerMessageId') || (messageId.startsWith('SM') || messageId.startsWith('MM') ? messageId : '');
+
+        if (sidParam && (sidParam.startsWith('SM') || sidParam.startsWith('MM'))) {
+          const accountSid = cleanSecret(env.TWILIO_ACCOUNT_SID);
+          const authToken = cleanSecret(env.TWILIO_AUTH_TOKEN);
+          if (accountSid && authToken) {
+            const twilioRes = await fetch(
+              `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages/${encodeURIComponent(sidParam)}.json`,
+              {
+                headers: {
+                  Authorization: `Basic ${btoa(`${accountSid}:${authToken}`)}`,
+                },
+              }
+            );
+            const data = await parseProviderJson(twilioRes);
+            if (twilioRes.ok) {
+              const rawStatus = String(data.status || 'queued');
+              const isFailed = rawStatus === 'failed' || rawStatus === 'undelivered';
+              const errorCode = data.error_code ? String(data.error_code) : undefined;
+              const errorMessage = data.error_message ? String(data.error_message) : undefined;
+              return json({
+                messageId,
+                providerMessageId: sidParam,
+                status: isFailed ? 'failed' : rawStatus === 'delivered' || rawStatus === 'read' ? 'delivered' : 'sent',
+                providerStatus: rawStatus,
+                errorCode,
+                error: errorMessage || (errorCode ? `Twilio error ${errorCode}` : undefined),
+              });
+            }
+          }
+        }
+
         return json({
           messageId,
-          status: 'delivered',
-          note: 'Real-time carrier updates require Twilio/Brevo webhook callbacks.',
+          status: 'sent',
+          note: 'Pass ?providerMessageId=SM... to inspect live Twilio carrier delivery status.',
         });
       }
 
@@ -643,7 +686,7 @@ async function dispatchMessage(env, tenant, channel, body) {
     }
   }
 
-  if (!msgBody) {
+  if (!msgBody && !(channel === 'whatsapp' && body.contentSid)) {
     throw createHttpError('Message body cannot be empty.', 400);
   }
 
@@ -674,15 +717,28 @@ async function dispatchMessage(env, tenant, channel, body) {
     const normalizedTo = normalizePhone(body.to);
     const toFormatted = channel === 'whatsapp' ? `whatsapp:${normalizedTo}` : normalizedTo;
 
-    const shouldAddFooter = body.addFooter !== undefined ? body.addFooter !== false : tenant.settings?.addFooter !== false;
-    if (channel === 'whatsapp' && shouldAddFooter) {
+    if (channel === 'whatsapp' && body.addFooter === true) {
       msgBody += `\n\n_Sent via ${resolvedSenderName} · SunMedX Connect_`;
     }
     if (channel === 'sms' && msgBody.length > 160) {
       msgBody = `${msgBody.substring(0, 157)}...`;
     }
 
-    const formData = new URLSearchParams({ From: from, To: toFormatted, Body: msgBody });
+    const formData = new URLSearchParams({ From: from, To: toFormatted });
+    if (channel === 'whatsapp' && body.contentSid) {
+      formData.append('ContentSid', String(body.contentSid).trim());
+      if (body.contentVariables) {
+        formData.append(
+          'ContentVariables',
+          typeof body.contentVariables === 'string'
+            ? body.contentVariables
+            : JSON.stringify(body.contentVariables)
+        );
+      }
+    } else {
+      formData.append('Body', msgBody);
+    }
+
     if (channel === 'whatsapp' && body.mediaUrl) {
       if (!isSafeHttpsUrl(body.mediaUrl)) {
         throw createHttpError('mediaUrl must be a public HTTPS URL', 400);
@@ -703,13 +759,14 @@ async function dispatchMessage(env, tenant, channel, body) {
     );
 
     const result = await parseProviderJson(twilioRes);
-    if (!twilioRes.ok) {
+    if (!twilioRes.ok || result.status === 'failed' || result.status === 'undelivered' || result.error_code) {
+      const codeStr = result.error_code || result.code ? ` [Code ${result.error_code || result.code}]` : '';
       throw createHttpError(
-        result.message || `Twilio ${channel.toUpperCase()} error (HTTP ${twilioRes.status})`,
+        `${result.error_message || result.message || `Twilio ${channel.toUpperCase()} error (HTTP ${twilioRes.status})`}${codeStr}`,
         twilioRes.status >= 400 && twilioRes.status < 500 ? 400 : 502
       );
     }
-    return { providerMessageId: result.sid || '' };
+    return { providerMessageId: result.sid || '', providerStatus: result.status || 'queued' };
   }
 
   if (channel === 'email') {
@@ -721,11 +778,16 @@ async function dispatchMessage(env, tenant, channel, body) {
       throw createHttpError('BREVO_API_KEY is not configured in Worker secrets.', 503);
     }
 
+    const envSender = resolveEnvBrevoSender(env);
+    const bodySender = cleanSecret(body.senderEmail);
+    const tenantSender = cleanSecret(tenant.senderEmail);
     const resolvedSenderEmail =
       cleanSecret(body.senderEmailOverride) ||
-      cleanSecret(env.BREVO_SENDER_EMAIL) ||
-      cleanSecret(body.senderEmail) ||
-      cleanSecret(tenant.senderEmail) ||
+      envSender ||
+      (bodySender && bodySender.toLowerCase() !== 'noreply@sunmedx.com' ? bodySender : '') ||
+      (tenantSender && tenantSender.toLowerCase() !== 'noreply@sunmedx.com' ? tenantSender : '') ||
+      bodySender ||
+      tenantSender ||
       'noreply@sunmedx.com';
 
     const safeTitle = escapeHtml(resolvedSenderName);
@@ -771,12 +833,17 @@ async function dispatchMessage(env, tenant, channel, body) {
 
     const result = await parseProviderJson(brevoRes);
     if (!brevoRes.ok) {
+      const codeStr = result.code ? ` [${result.code}]` : '';
       throw createHttpError(
-        result.message || `Brevo API error (HTTP ${brevoRes.status})`,
+        `${result.message || `Brevo API error (HTTP ${brevoRes.status})`}${codeStr} (Sender: ${resolvedSenderEmail})`,
         brevoRes.status >= 400 && brevoRes.status < 500 ? 400 : 502
       );
     }
-    return { providerMessageId: result.messageId || '' };
+    return {
+      providerMessageId: result.messageId || '',
+      providerStatus: 'sent',
+      senderEmailUsed: resolvedSenderEmail,
+    };
   }
 
   throw createHttpError(`Unsupported channel: ${channel}`, 400);

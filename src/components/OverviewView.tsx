@@ -37,6 +37,7 @@ interface OverviewViewProps {
     tenantId?: string;
     senderEmailOverride?: string;
   }) => Promise<{ ok: boolean; data: Record<string, unknown> }>;
+  onCheckStatus?: (messageId: string, providerMessageId: string) => Promise<Record<string, unknown> | null>;
   onNavigate: (tab: string) => void;
   onBootstrapColab?: () => Promise<void>;
 }
@@ -72,6 +73,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   isAdmin,
   userEmail,
   onQuickSend,
+  onCheckStatus,
   onNavigate,
   onBootstrapColab,
 }) => {
@@ -109,14 +111,36 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         senderEmailOverride: quickChannel === 'email' && quickSenderEmail.trim() ? quickSenderEmail.trim() : undefined,
       });
       if (res.ok) {
+        const msgId = String(res.data.messageId || 'sent');
+        const providerSid = typeof res.data.providerMessageId === 'string' ? res.data.providerMessageId : '';
         const warningNote = res.data.logWarning ? ` (${String(res.data.logWarning)})` : '';
+        const senderNote = res.data.senderEmailUsed ? ` from ${String(res.data.senderEmailUsed)}` : '';
         setQuickResult({
           ok: true,
-          message: `Dispatched via ${quickChannel.toUpperCase()} (${String(res.data.messageId || 'sent')})${warningNote}`,
+          message: `Dispatched via ${quickChannel.toUpperCase()}${senderNote} (${msgId})${warningNote}`,
         });
         setQuickTo('');
         setQuickMessage('');
         setQuickSubject('');
+
+        if (onCheckStatus && providerSid && (providerSid.startsWith('SM') || providerSid.startsWith('MM'))) {
+          setTimeout(() => {
+            void onCheckStatus(msgId, providerSid).then((statusData) => {
+              if (!statusData) return;
+              if (statusData.status === 'failed') {
+                setQuickResult({
+                  ok: false,
+                  message: `Twilio carrier failed (${String(statusData.providerStatus || 'failed')}): ${String(statusData.error || statusData.errorCode || 'Delivery rejected')}`,
+                });
+              } else if (statusData.providerStatus) {
+                setQuickResult({
+                  ok: true,
+                  message: `Twilio status: ${String(statusData.providerStatus)} (${providerSid})${warningNote}`,
+                });
+              }
+            });
+          }, 2500);
+        }
       } else {
         setQuickResult({
           ok: false,
@@ -432,9 +456,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   type="email"
                   value={quickSenderEmail}
                   onChange={(e) => setQuickSenderEmail(e.target.value)}
-                  placeholder={userEmail || tenants[0]?.senderEmail || 'verified-sender@yourdomain.com'}
+                  placeholder={
+                    health?.providers.email.senderEmail ||
+                    userEmail ||
+                    tenants[0]?.senderEmail ||
+                    'verified-sender@yourdomain.com'
+                  }
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0263E0]/20 focus:border-[#0263E0]"
                 />
+                {health?.providers.email.senderEmail && (
+                  <p className="text-xs text-slate-500 mt-1">
+                    Default gateway sender: <span className="font-mono">{health.providers.email.senderEmail}</span>
+                  </p>
+                )}
               </div>
             )}
 
