@@ -27,7 +27,16 @@ FIREBASE_PROJECT_ID = "gen-lang-client-0652346751"
 PLATFORM_NAME = "SunMedX Connect"
 TWILIO_SMS_NUMBER = "+17622487178"
 TWILIO_WHATSAPP_NUMBER = "+14155238886"
+# ...# ...
+[[kv_namespaces]]
+binding = "RATE_LIMITS"
+id = "0cd04c24791e4f748de25c7a9709965f"
+
+[[kv_namespaces]]
+binding = "TENANTS"
+id = "41bfbfb096cf44e98c4896833a6b6bd6"
 # ...
+
 
 # ...
 
