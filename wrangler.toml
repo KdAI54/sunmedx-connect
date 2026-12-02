@@ -1,17 +1,13 @@
 name = "sunmedx-connect"
 main = "worker.js"
 compatibility_date = "2024-11-01"
-URL = "https://sunmedx-connect.krishnadigitalai.workers.dev/"
+
 [assets]
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
-[vars]
-# ...
-[vars]
-# ...
 [vars]
 BREVO_SENDER_EMAIL = "krishnadigitalai@gmail.com"
 ENVIRONMENT = "production"
@@ -20,11 +16,7 @@ FIREBASE_PROJECT_ID = "gen-lang-client-0652346751"
 PLATFORM_NAME = "SunMedX Connect"
 TWILIO_SMS_NUMBER = "+17622487178"
 TWILIO_WHATSAPP_NUMBER = "+14155238886"
-# ...
 
-# ...
-
-# ...# ...
 [[kv_namespaces]]
 binding = "RATE_LIMITS"
 id = "0cd04c24791e4f748de25c7a9709965f"
@@ -32,10 +24,3 @@ id = "0cd04c24791e4f748de25c7a9709965f"
 [[kv_namespaces]]
 binding = "TENANTS"
 id = "41bfbfb096cf44e98c4896833a6b6bd6"
-# ...
-
-
-# ...
-
-
-
