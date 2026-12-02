@@ -359,6 +359,19 @@ function normalizeTwilioFrom(raw: string, isWhatsapp: boolean): string {
   return digits.startsWith('+') ? digits : `+${digits.replace(/^\+/, '')}`;
 }
 
+function describeTwilioError(errorCode: string | undefined, errorMessage: string | undefined, waNumber: string): string | undefined {
+  if (errorCode === '63015') {
+    return `Twilio WhatsApp Sandbox opt-in required (63015): Recipient must send your sandbox "join <keyword>" message on WhatsApp to ${waNumber} before receiving sandbox messages.`;
+  }
+  if (errorCode === '63016') {
+    return 'Outside 24-hour WhatsApp session window (63016): Send an approved WhatsApp ContentSid template or have the recipient reply first.';
+  }
+  if (errorCode === '63007') {
+    return `Twilio WhatsApp sender not found (63007): Verify ${waNumber} is activated in Twilio Messaging -> Try it out -> Send a WhatsApp message.`;
+  }
+  return errorMessage || (errorCode ? `Twilio error ${errorCode}` : undefined);
+}
+
 async function parseProviderJson(res: globalThis.Response): Promise<Record<string, unknown>> {
   const text = await res.text();
   if (!text) return {};
@@ -651,13 +664,14 @@ async function startServer() {
             const isFailed = rawStatus === 'failed' || rawStatus === 'undelivered';
             const errorCode = data.error_code ? String(data.error_code) : undefined;
             const errorMessage = data.error_message ? String(data.error_message) : undefined;
+            const waNumber = cleanSecret(process.env.TWILIO_WHATSAPP_NUMBER) || '+14155238886';
             res.json({
               messageId,
               providerMessageId: sidParam,
               status: isFailed ? 'failed' : rawStatus === 'delivered' || rawStatus === 'read' ? 'delivered' : 'sent',
               providerStatus: rawStatus,
               errorCode,
-              error: errorMessage || (errorCode ? `Twilio error ${errorCode}` : undefined),
+              error: describeTwilioError(errorCode, errorMessage, waNumber),
             });
             return;
           }
